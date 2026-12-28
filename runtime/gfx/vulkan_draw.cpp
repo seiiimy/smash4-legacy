@@ -2468,6 +2468,9 @@ private:
     }
     return true;
   }
+  // Vertices that were copied for a draw of this batch
+  struct Placed { uint64_t memory = 0, batch = 0; uint32_t start = 0, bytes = 0, offset = 0; GpuMemory::Look look; };
+  std::array<Placed, 512> placed_{};
   // Only the vertices the draw uses, from the first to the last
   bool span_of(const DrawPacket& packet, unsigned slot, uint32_t low, uint64_t& from, uint64_t& to) {
     const auto& v = packet.bindings.buffers[slot];
@@ -2522,9 +2525,17 @@ private:
         continue;
       }
       if (memory.on_card(v.address + (uint32_t)from, uint32_t(to - from), at, true) && !(at & 3)) { table[latte::VERTEX_BUFFERS + i] = at - (uint32_t)from; from_card = true; continue; }
-      const auto* p = memory.read(v.address + (uint32_t)from, uint32_t(to - from), scratch_);
-      if (!p) return fail("unmapped vertex element");
-      table[latte::VERTEX_BUFFERS + i] = place(p, to - from) - (uint32_t)from;      // may wrap below zero: the shader adds it back
+      // Shadows, mirrors and the scene draw the same vertices: this batch may have them already
+      const uint32_t start = v.address + (uint32_t)from, bytes = uint32_t(to - from);
+      auto& there = placed_[(start >> 2 ^ start >> 11 ^ bytes >> 4) & 511];
+      if (there.memory != memory.id || there.batch != count_.batches || there.start != start || there.bytes != bytes || !memory.quiet(start, bytes, there.look)) {
+        const auto* p = memory.read(start, bytes, scratch_);
+        if (!p) return fail("unmapped vertex element");
+        guest_writes.since(start, bytes, 0);                           // marks from before this copy say nothing new
+        const uint32_t copy = place(p, bytes);
+        there = {memory.id, count_.batches, start, bytes, copy, memory.look()};
+      }
+      table[latte::VERTEX_BUFFERS + i] = there.offset - (uint32_t)from;             // may wrap below zero: the shader adds it back
     }
     for (unsigned stage = 0; stage < (pixel ? 2u : 1u); ++stage) {
       const auto& s = (stage ? *pixel : vertex).from;
