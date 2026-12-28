@@ -883,7 +883,7 @@ public:
     char more[200];
     std::snprintf(more, sizeof more, "\nTIME inside our side, for each frame of %.0f: ", each);
     std::string out = std::string(text) + more + Phases::text(phases.milliseconds(), each) + " ms";
-    std::snprintf(more, sizeof more, ". %.0f commands, %.0f changes told, %zu textures known, %.2f textures sent into an old one", double(phases.commands) / each, double(phases.changes) / each, known_.size(), double(count_.again) / each);
+    std::snprintf(more, sizeof more, ". %.0f commands, %.0f changes told, %zu textures known, %.2f textures sent into an old one, %llu changes in memory without a mark", double(phases.commands) / each, double(phases.changes) / each, known_.size(), double(count_.again) / each, (unsigned long long)(count_.unmarked + (chip ? chip->guest.unmarked : 0)));
     return out + more + lines_text_;
   }
 
@@ -905,16 +905,19 @@ private:
     bool rough = false;                          // a stand-in whose alpha was blended to something its two bits cannot hold
     bool stand_in = false;                       // numbers with a sign in a wider format, because the card cannot draw the real one
     uint64_t serial = 0;                         // the draw that used it last
-    std::pair<uint64_t, uint64_t> checked{};     // GpuMemory::changes when its bytes were compared last
+    GpuMemory::Look checked;                     // when its bytes were compared last
     uint64_t checked_in = 0;                     // and which memory that was
     uint64_t used = 0, version = 1, copied = 0, bytes = 0;            // version: changes with the contents. copied: the version this one was made from
     std::map<uint32_t, VkImageView> views;       // other channel orders
   };
   struct Screen { Image image; bool taken = false; };
-  // What a texture's bytes were the last time somebody looked. After the game says it changed them, all of it is looked
-  // at again. Games have to say so. In case one does not, a sixteenth of the lines is checked in every frame it is used in.
+  // What a texture's bytes were the last time somebody looked. After the game says it changed them, or wrote on their pages
+  // without a word (GuestWrites), all of it is looked at again. When marks were lost, a sixteenth of the lines is checked in
+  // every frame it is used in, until all were. The same goes for a texture that shares a page with something else that the
+  // game writes all the time. idle: how often in a row such a write left the texture as it was.
   // `listed`: known_at_ has it, so that a change finds it. before: which pictures it was, the last one first.
-  struct Known { uint64_t key = 0, frame = 0, used = 0; bool sure = false, listed = false; unsigned count = 0; std::array<uint64_t, 4> before{}; std::array<uint32_t, 14> at{}, bytes{}; std::array<uint64_t, 16> parts{}; };
+  struct Known { uint64_t key = 0, frame = 0, used = 0, chip = 0; Trust trust; unsigned idle = 0; bool sure = false, listed = false; unsigned count = 0; std::array<uint64_t, 4> before{}; std::array<uint32_t, 14> at{}, bytes{}; std::array<uint64_t, 16> parts{}; };
+  static constexpr unsigned most_idle = 2;
   // A sum of every sixteenth piece of 256 bytes, from the given one on. Each piece is on a page of its own, where no
   // processor fetches ahead by itself: asking for them early takes a quarter of the time, or less when others use memory
   // too. Each has its own sum, so that the next one does not wait for it.
@@ -1011,7 +1014,7 @@ private:
   uint32_t last_heap_ = 0;
   uint64_t serial_ = 0;
   bool streaming_ = false;                       // vertices were streamed since the last barrier
-  struct { uint64_t batches, waits, back, back_bytes, sent, sent_bytes, looked, data, streams, copies, laid, taken, made, spared; double waited, back_time, moving, compiling, longest; uint64_t known, again; } count_{};
+  struct { uint64_t batches, waits, back, back_bytes, sent, sent_bytes, looked, data, streams, copies, laid, taken, made, spared; double waited, back_time, moving, compiling, longest; uint64_t known, again, unmarked; } count_{};
   bool fills_ = false;
   uint32_t fill_ = 0;
   bool tiles_ = false;                           // pictures can be rearranged on the card
@@ -1834,12 +1837,13 @@ private:
   bool texture_there(const latte::Sampler& s, uint64_t name, VkFormat format, bool wider, VkImageAspectFlags aspect, Image*& image, bool& done) {
     done = false;
     if (!tiles_ || !chip) return true;
-    if (const auto it = textures_.find(mix(7, &name, sizeof name)); it != textures_.end() && it->second.image && it->second.checked_in == chip->id && it->second.checked == chip->changes()) {
-      image = &it->second;
-      return done = true;
-    }
     const uint32_t levels = std::min<uint32_t>(s.count_, (uint32_t)std::bit_width(std::max(s.levels_[0].width, s.levels_[0].height)));
     auto whole = [&](unsigned m) { return (uint32_t(s.levels_[m].whole()) + GpuMemory::piece - 1) & ~(GpuMemory::piece - 1); };
+    if (const auto it = textures_.find(mix(7, &name, sizeof name)); it != textures_.end() && it->second.image && it->second.checked_in == chip->id) {
+      bool quiet = true;
+      for (unsigned m = 0; quiet && m < levels; ++m) quiet = chip->quiet(s.levels_[m].at, whole(m), it->second.checked);
+      if (quiet) { image = &it->second; return done = true; }
+    }
     bool any = false;
     for (unsigned m = 0; m < levels; ++m) any |= chip->owns(s.levels_[m].at, whole(m));
     if (!any) return true;
@@ -1861,7 +1865,7 @@ private:
     auto& t = textures_[mix(7, &name, sizeof name)];
     image = &t;
     const uint32_t width = s.levels_[0].width, height = s.levels_[0].height;
-    if (t.image && t.copied == now) { t.checked = chip->changes(); t.checked_in = chip->id; return true; }
+    if (t.image && t.copied == now) { t.checked = chip->look(); t.checked_in = chip->id; return true; }
     if (!usable(format, VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return fail("texture format this graphics card cannot read");
     if (!t.image) {
       if (!make_image(t, width, height, levels, format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, aspect, s.kind_, s.levels_[0].planes)) return false;
@@ -1881,7 +1885,7 @@ private:
       }
     }
     ++count_.taken;
-    t.copied = now; t.checked = chip->changes(); t.checked_in = chip->id;
+    t.copied = now; t.checked = chip->look(); t.checked_in = chip->id;
     return true;
   }
   // Names a texture form that arrange() does not know, for the report. The text outlives everybody who has it.
@@ -1908,16 +1912,28 @@ private:
     struct Quiet { VulkanDraw& v; ~Quiet() { if (v.chip) v.chip->reason = nullptr; } } quiet{*this};
     auto& known = known_[name];
     known.used = frame_;
-    if (known.sure && known.frame != frame_) {
-      const unsigned which = frame_ & 15;
-      uint64_t part = which;
-      for (unsigned m = 0; m < s.count_; ++m) {
-        if (!s.fetch(m, memory)) return fail(s.fault);
-        part = part_of(part, s.levels_[m].bytes, known.bytes[m], which);
-        count_.looked += known.bytes[m] / 16;
+    bool marked = false;                                               // only a mark says that something is new
+    if (known.sure) {
+      known.trust.check();
+      for (unsigned m = 0; m < s.count_; ++m) marked |= guest_writes.since(known.at[m], known.bytes[m], known.trust.when) | memory->written_since(known.at[m], known.bytes[m], known.chip);
+      if (marked) {
+        known.trust.when = guest_writes.now(); known.chip = memory->writes();
+        if (known.idle < most_idle) known.sure = false; else known.trust.open = 0xFFFF;
       }
-      known.sure = part == known.parts[which];
+    }
+    if (known.sure && known.frame != frame_) {
       known.frame = frame_;
+      if (const unsigned which = known.trust.part(known.trust.open ? frame_ : frame_ + (name >> 60)); which < 16) {
+        uint64_t part = which;
+        for (unsigned m = 0; m < s.count_; ++m) {
+          if (!s.fetch(m, memory)) return fail(s.fault);
+          part = part_of(part, s.levels_[m].bytes, known.bytes[m], which);
+          count_.looked += known.bytes[m] / 16;
+        }
+        known.sure = part == known.parts[which];
+        count_.unmarked += !known.sure && !known.trust.lost && known.idle < most_idle;
+        known.trust.same(which);
+      }
     }
     uint64_t gone = 0;
     if (!known.sure) {
@@ -1928,6 +1944,7 @@ private:
       for (unsigned m = 0; m < s.count_; ++m) {
         auto& l = s.levels_[m];
         const uint32_t bytes = uint32_t(l.whole());
+        guest_writes.since(l.at, bytes, 0);                            // marks from before this look say nothing new
         if (!s.fetch(m, memory)) return fail(s.fault);
         const uint32_t shape[] = {l.width, l.height, l.slice.pitch, l.slice.rows, l.slice.mode, l.slice.swizzle, l.slice.depth, s.format_, s.packed_, uint32_t(s.kind_), l.from, l.planes};
         key = mix(key, shape, sizeof shape);
@@ -1936,6 +1953,8 @@ private:
         count_.looked += bytes;
       }
       key = mix(key, known.parts.data(), sizeof known.parts);
+      known.idle = marked && known.key == key ? known.idle + 1 : 0;
+      known.trust.looked(); known.chip = memory->writes();
       if (known.key && known.key != key) {                             // `gone` is what it was four changes ago
         for (auto& k : known.before) if (k == key) k = 0;
         gone = known.before.back();
