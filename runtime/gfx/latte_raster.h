@@ -61,7 +61,7 @@ public:
     const unsigned pitch = ((target.size & 1023) + 1) * 8;
     const unsigned rows = (((target.size >> 10) & 0xFFFFF) + 1) * 64 / pitch;
     probe_ = true;
-    pixel_.allow_sampling = false;
+    vertex_.allow_sampling = pixel_.allow_sampling = false;
     Targets area;
     area.color[0] = {nullptr, pitch, rows, 0, false};
     if (!submit(area)) return false;
@@ -71,8 +71,9 @@ public:
   // The pixels that a draw's lines have, instead of drawing them: for cards whose own lines have others. Each pixel is a
   // small triangle around its centre and no other. `to` gets its three corners, and for every one a place, where -1 to 1
   // is `side` pixels, and what goes into the pixel program, four numbers each.
-  bool pixels(unsigned width, unsigned height, unsigned side, const GpuMemory* memory, bool assume, std::vector<float>& to) {
-    corners_ = &to; side_ = side;
+  // depth: the kind of the depth buffer, or 0. Rectangles are two triangles.
+  bool pixels(unsigned width, unsigned height, unsigned side, unsigned depth, const GpuMemory* memory, bool assume, std::vector<float>& to) {
+    corners_ = &to; side_ = side; kind_ = depth;
     Targets area;
     area.color[0] = {nullptr, width, height, 0, false};
     area.memory = memory; area.assume = assume;
@@ -81,10 +82,10 @@ public:
 
   // The caller must discard the destinations on failure. All writes are
   // private renderer state, never written back to the emulated CPU.
-  bool approximate() const { return pixel_.approximate; }
+  bool approximate() const { return pixel_.approximate || vertex_.approximate; }
   bool submit(const Targets& targets) {
     targets_ = targets;
-    if (targets.textures) pixel_.render_targets = *targets.textures;
+    if (targets.textures) vertex_.render_targets = pixel_.render_targets = *targets.textures;
     vertex_.memory = pixel_.memory = targets.memory;
     vertex_.assume = pixel_.assume = targets.assume;
     const auto& b = packet_.bindings;
@@ -98,14 +99,15 @@ public:
         return fail("invalid target dimensions");
       limit(t.pitch, t.rows);
     }
-    if (targets_.depth) limit(targets_.depth->width, targets_.depth->height);
+    if (targets_.depth) { limit(targets_.depth->width, targets_.depth->height); kind_ = targets_.depth->kind; }
     if (!width_ || !height_) return fail("invalid target dimensions");
     if (b.mode > 1 || b.special || (b.clip & (1u << 22))) return fail("unsupported raster state");
     if (b.polygon >> 3 & 3) return fail("polygons drawn as points or lines");
     if (draws() && !output_state()) return false;
     const unsigned corners = Primitives::corners(draw.shape), group = Primitives::group(draw.shape);
     if (!corners) return fail(primitive(draw.shape));
-    if (const char* why = corners < 3 ? thickness(packet_, corners, size_) : nullptr) return fail(why);
+    if (const char* why = corners < 3 ? thickness(packet_, corners, size_, tall_) : nullptr) return fail(why);
+    if (Primitives::upright(draw.shape) && moves(b)) if (const char* why = offsets()) return fail(why);
     if (draw.count < Primitives::least(draw.shape) || (group && draw.count % group) ||
         uint64_t(draw.count) * draw.instances > (probe_ ? 256 : corners_ ? 4194304 : 65536)) return fail("invalid or oversized primitive batch");
     if (!link()) return false;
@@ -132,7 +134,7 @@ public:
       bool found = false;                        // the probe has its pixel
       auto vertex = [&](unsigned i) -> const Vertex& { return i == begin ? start : recent[i % recent.size()]; };
       auto make = [&](unsigned i, unsigned j, unsigned k) {
-        if (!(corners == 3 ? clip(vertex(i), vertex(j), vertex(k)) : corners == 2 ? line(vertex(i), vertex(j)) : point(vertex(i)))) return false;
+        if (!(draw.shape == RECTANGLES ? rectangle(vertex(i), vertex(j), vertex(k)) : corners == 3 ? clip(vertex(i), vertex(j), vertex(k)) : corners == 2 ? line(vertex(i), vertex(j)) : point(vertex(i)))) return false;
         found = probe_ && fragments;
         return !found;
       };
@@ -181,8 +183,9 @@ private:
   Targets targets_;
   unsigned writes_ = 0;                         // which color targets this draw changes
   const Output* first_ = nullptr;
-  bool thin_ = false;                            // a point or a line
-  float size_ = 1;                               // how wide those are
+  bool thin_ = false;                            // a point, a line or a rectangle
+  float size_ = 1, tall_ = 1;                    // how wide those are, and how high points
+  unsigned kind_ = 0;                            // of the depth buffer
   const lines::Line* path_ = nullptr;            // the line whose pixels are drawn
   Shader::Coordinates beside_, below_;
   uint64_t budget_ = 8388608;
@@ -193,6 +196,11 @@ private:
   bool draws() const { return !probe_ && !corners_; }
   bool fail(const char* reason) { fault = reason; return false; }
 
+  const char* offsets() const {
+    if (!packet_.bindings.written[POLYGON_OFFSET]) return "polygon offset never set";
+    for (const uint32_t v : packet_.bindings.polygon_offset) if (!std::isfinite(std::bit_cast<float>(v))) return "invalid polygon offset";
+    return nullptr;
+  }
   static bool factor(unsigned f) { return f <= 10 || f == 13 || f == 14 || f == 19 || f == 20; }
   static bool constant(unsigned f) { return f >= 13; }
   // Everything after the shader that we do not do is refused here, before the first pixel.
@@ -201,10 +209,7 @@ private:
     if (b.inherited) for (unsigned op : {ALPHA_TEST, ALPHA_TO_MASK, DEPTH_STENCIL, POLYGON, CHANNEL_MASKS, CLIP})
       if (!b.written[op]) return fail("state left from another context");
     if (b.alpha_to_mask) return fail("alpha to mask");
-    if (b.polygon >> 11 & 3 && b.depth_control & 2) {
-      if (!b.written[POLYGON_OFFSET]) return fail("polygon offset never set");
-      for (const uint32_t v : b.polygon_offset) if (!std::isfinite(std::bit_cast<float>(v))) return fail("invalid polygon offset");
-    }
+    if (b.polygon >> 11 & 3 && b.depth_control & 2) if (const char* why = offsets()) return fail(why);
     if (b.depth_control & 3) {
       const auto* depth_ = targets_.depth;
       if (!depth_ || depth_->depth.size() != size_t(depth_->width) * depth_->height) return fail("no matching depth target");
@@ -347,7 +352,7 @@ private:
       // Bit 10: flat. Bit 11: centroid, the same as the center with one sample. Bit 12: no perspective.
       if (input & ~0x1FFFu) return fail("unsupported interpolation mode");
       how_[i] = input >> 10 & 1 ? 1 : input >> 12 & 1 ? 2 : 0;
-      if (how_[i] == 1 && !Primitives::flat(packet_.draw.shape)) return fail("flat color in fans or quads");
+      if (how_[i] == 1 && !Primitives::flat(packet_.draw.shape)) return fail("flat color of four corners or more");
       bool matched = false;
       for (unsigned j = 0; j < std::min(16u, outputs * 4); ++j) {
         const uint32_t sem = (guest(v + 0x10 + (j / 4) * 4) >> ((j & 3) * 8)) & 255;
@@ -378,7 +383,7 @@ private:
     Vertex v = from;
     if (!project(v)) return false;
     std::array<Vertex, 4> c{v, v, v, v};
-    for (unsigned i = 0; i < 4; ++i) { c[i].x += i & 1 ? size_ / 2 : -size_ / 2; c[i].y += i & 2 ? size_ / 2 : -size_ / 2; }
+    for (unsigned i = 0; i < 4; ++i) { c[i].x += i & 1 ? size_ / 2 : -size_ / 2; c[i].y += i & 2 ? tall_ / 2 : -tall_ / 2; }
     return side(c[0], c[1], c[2]) && side(c[2], c[1], c[3]);
   }
   // Lines are as wide as they should be up and down, or to the sides when they are steep. Which pixels they have is in lines.h.
@@ -394,6 +399,8 @@ private:
       if (d0 < 0) a = between(b, a, d1 / (d1 - d0)); else if (d1 < 0) b = between(a, b, d0 / (d0 - d1));
     }
     if (!project(a) || !project(b)) return false;
+    // The register reference has the offset's formula for polygons, and not which slope a line counts with
+    if (moves(packet_.bindings) && kind_ && a.z != b.z && (packet_.bindings.polygon_offset[0] & 0x7FFFFFFF)) return fail("polygon offset by the slope of a line");
     const bool steep = std::abs(b.y - a.y) > std::abs(b.x - a.x);
     std::array<Vertex, 3> c{a, a, b};
     for (unsigned i = 0; i < 3; ++i) (steep ? c[i].x : c[i].y) += i & 1 ? size_ / 2 : -size_ / 2;
@@ -403,7 +410,46 @@ private:
     path_ = nullptr;
     return ok;
   }
-  // Half of a point, or a line. They have no back.
+  // Three corners of a rectangle along the screen, and the chip finds the fourth: the one across from the corner that the
+  // other two have a side with, whichever of the three that is. What is in it goes on evenly. See tests/gfx/draw_bridge.md.
+  // The chip does not cut rectangles, so nothing here may need that.
+  bool rectangle(const Vertex& p, const Vertex& q, const Vertex& r) {
+    const auto& b = packet_.bindings;
+    first_ = &p.out; thin_ = true;
+    if (b.polygon & 3) return fail("a rectangle while a side is not drawn");
+    std::array<Vertex, 3> v{p, q, r};
+    for (auto& c : v) {
+      const auto &at = c.out.position, &one = p.out.position;
+      if (at[2] != one[2] || at[3] != one[3]) return fail("a rectangle that is not flat to the screen");
+      if (within(c, 2) < 0 || (!(b.clip >> 26 & 1) && within(c, 0) < 0) || (!(b.clip >> 27 & 1) && within(c, 1) < 0)) return fail("a rectangle past the depth limits");
+      if (!project(c)) return false;
+      if (std::abs(c.x) > 32768 || std::abs(c.y) > 32768) return fail("outside raster guard band");
+    }
+    auto level = [](double s, double t) { return std::abs(s - t) < 1. / 512; };      // half of the chip's own steps
+    for (unsigned i = 0; i < 3; ++i) {
+      const Vertex &m = v[i], &s = v[(i + 1) % 3], &t = v[(i + 2) % 3];
+      const bool along = level(s.y, m.y) && level(t.x, m.x);
+      if (!along && !(level(s.x, m.x) && level(t.y, m.y))) continue;
+      const Vertex &wide = along ? s : t, &high = along ? t : s;
+      Vertex last = m;
+      last.x = wide.x; last.y = high.y;
+      for (unsigned j = 0; j < last.out.parameters.size(); ++j) for (unsigned k = 0; k < 4; ++k) last.out.parameters[j][k] = wide.out.parameters[j][k] + high.out.parameters[j][k] - m.out.parameters[j][k];
+      if (!corners_) return side(m, wide, high) && side(high, wide, last);
+      if (m.x == wide.x || m.y == high.y) return true;
+      // For a card: from the left to the right and down, so that it sees the front as well
+      const Vertex* c[4]{&m, &wide, &high, &last};
+      if (wide.x < m.x) { std::swap(c[0], c[1]); std::swap(c[2], c[3]); }
+      if (high.y < m.y) { std::swap(c[0], c[2]); std::swap(c[1], c[3]); }
+      const float z = float(std::clamp(m.z + moved(m, wide, high, 1, true), 0., 1.));
+      for (const unsigned k : {0u, 2u, 1u, 1u, 2u, 3u}) {
+        for (const double at : {c[k]->x * 2 / side_ - 1, c[k]->y * 2 / side_ - 1, double(z), 1.}) corners_->push_back(float(at));
+        for (unsigned n = 0; n < inputs_; ++n) for (const float f : c[k]->out.parameters[semantic_[n]]) corners_->push_back(f);
+      }
+      return true;
+    }
+    return fail("a rectangle that does not lie along the screen");
+  }
+  // Half of a point or of a rectangle, or a line. They have no back.
   bool side(const Vertex& a, const Vertex& b, const Vertex& c) {
     const double area = edge(a, b, c.x, c.y);
     return area == 0 || (area > 0 ? fill(a, b, c, area, true) : fill(a, c, b, -area, true));
@@ -454,10 +500,10 @@ private:
   // in sixteenths of a pixel, constants in steps of the depth buffer. A float's steps depend on the farthest corner.
   double moved(const Vertex& a, const Vertex& b, const Vertex& c, double area, bool front) const {
     const auto& s = packet_.bindings;
-    if (thin_ || !(s.polygon >> (front ? 11 : 12) & 1) || !targets_.depth || !(s.depth_control & 2)) return 0;
+    if (!(s.polygon >> (thin_ ? 13 : front ? 11 : 12) & 1) || !kind_ || !(s.depth_control & 2)) return 0;
     auto number = [&](unsigned k) { return double(std::bit_cast<float>(s.polygon_offset[k])); };
     const double across = ((b.z - a.z) * (c.y - a.y) - (c.z - a.z) * (b.y - a.y)) / area, down = ((c.z - a.z) * (b.x - a.x) - (b.z - a.z) * (c.x - a.x)) / area;
-    const unsigned kind = targets_.depth->kind;
+    const unsigned kind = kind_;
     int e = 0;
     std::frexp(std::max({std::abs(a.z), std::abs(b.z), std::abs(c.z)}), &e);
     const double step = std::ldexp(1., kind == 1 ? -16 : kind < 6 ? -24 : e - 1 - 23), limit = number(4);
@@ -523,7 +569,7 @@ private:
       place(x, y);
       if (path_ ? !lines::covers(*path_, size_, x, y) : !inside(ea, b, c) || !inside(eb, c, a) || !inside(ec, a, b)) continue;
       if (corners_) {
-        const float z = float(std::clamp((ea * a.z + eb * b.z + ec * c.z) / area, 0., 1.));
+        const float z = float(std::clamp((ea * a.z + eb * b.z + ec * c.z) / area + nearer, 0., 1.));
         interpolate();
         const auto here = inputs;
         place(x ^ 1, y); interpolate();

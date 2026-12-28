@@ -4,6 +4,7 @@
 #pragma once
 #include "../gfx/draw_bridge.h"
 #include "../gfx/vulkan_draw.h"
+#include "draw_windows.h"
 #include "run_watch.h"
 #include "side_by_side.h"
 #include <algorithm>
@@ -14,11 +15,13 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 
 namespace driver {
 class Pictures {
 public:
   uint64_t saved = 0, unwritten = 0;
+  DrawWindows windows;                           // none: whoever calls decides alone what is drawn. Set it before open()
   // where: "card", "cpu", or "both" to compare them draw by draw in the frames asked for, which are the card's then.
   // frames: numbers with commas between them.
   bool open(const std::string& where, const std::string& frames, std::string& why, bool clear_signed_scene = false) {
@@ -60,13 +63,25 @@ public:
       sides_ = std::make_unique<SideBySide>(*bridge_, *other_, "the card", "the CPU");
     }
     if (!wanted_.empty()) std::filesystem::create_directories("pictures");
+    for (const auto& w : windows.all) watch_.only(w.first, w.last);
     return true;
   }
   bool near_sample(uint64_t frame) const {
     const auto next = wanted_.lower_bound(frame);
     return next != wanted_.end() && *next - frame <= 2;
   }
-  void before(uint64_t frame) { if (sides_) sides_->begin(frame, wanted_.count(frame)); }
+  // The first picture asked for that no window has, or nothing
+  const uint64_t* outside() const {
+    for (const uint64_t& f : wanted_) if (std::none_of(windows.all.begin(), windows.all.end(), [&](const auto& w) { return f >= w.first && f <= w.last; })) return &f;
+    return nullptr;
+  }
+  void before(uint64_t frame) {
+    // The game's notes about what it wrote went by unheard while nothing was drawn. This one is only for the caches of the
+    // chip, so it says nothing about surfaces: whether the game wrote over one is seen when it is used.
+    const uint32_t everything[] = {gfx::MARK | uint32_t(gfx::INVALIDATE) << 12 | 3, 2, 0, 0xFFFFFFFF};
+    if (std::exchange(missed_, false) && windows) bridge_->submit(everything, 4);         // the other bridge follows this one
+    if (sides_) sides_->begin(frame, wanted_.count(frame));
+  }
   // false: a frame that nobody wants to see. Its commands are looked at for the state they leave.
   bool drawing = true;
   void command(const uint32_t* words, size_t count) {
@@ -78,6 +93,8 @@ public:
   void after(uint64_t frame, bool sample_only = false) {
     auto seconds = [](std::chrono::steady_clock::duration d) { return std::chrono::duration<double>(d).count(); };
     watch_.after(frame, *bridge_, card_.get(), {seconds(spent_), seconds(written_)});
+    const uint64_t clears = bridge_->surfaces().scene_clears - std::exchange(clears_, bridge_->surfaces().scene_clears);
+    if (auto* w = windows.at(frame)) { ++w->frames; w->clears += clears; }
     if (!wanted_.count(frame)) return;
     const auto start = std::chrono::steady_clock::now();
     const auto& row = watch_.rows().at(frame);
@@ -91,6 +108,7 @@ public:
       if (image) { if (save(name, *image)) ++saved; else ++unwritten; }
     }
     written_ += std::chrono::steady_clock::now() - start;
+    if (windows) watch_.waited_for_a_picture(card_.get());
     // A stop between 600-frame reports used to leave the last pictures with stale draw counts.
     // Keep the partial counts distinct from the final DRAWN report.
     if (sample_only) {
@@ -100,8 +118,9 @@ public:
       std::fflush(stderr);
     }
   }
-  void skipped() { watch_.skipped(); }
+  void skipped() { watch_.skipped(); missed_ = true; }
   void finish() {
+    if (windows && !windows.write("windows.txt", bridge_->surfaces().prevent_light_feedback || bridge_->surfaces().clear_signed_scene, bridge_->surfaces().scene_clears)) ++unwritten;
     if (bridge_->surfaces().clear_signed_scene || bridge_->surfaces().scene_clears)
       std::fprintf(stderr, "SCENE CLEARS %llu, diagnostic only\n", (unsigned long long)bridge_->surfaces().scene_clears);
     watch_.report(card_.get(), "screens.txt", "times.txt");
@@ -140,6 +159,8 @@ private:
   std::set<uint64_t> wanted_;
   std::string compiled_;                         // file name
   RunWatch watch_;
+  bool missed_ = false;                          // frames went by that were not drawn
+  uint64_t clears_ = 0;
   std::chrono::steady_clock::duration spent_{}, written_{};
   static bool save(const std::string& name, const gfx::Scanout::Image& image) {
     FILE* f = std::fopen(name.c_str(), "wb");

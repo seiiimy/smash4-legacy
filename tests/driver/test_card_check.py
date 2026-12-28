@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import io
 from pathlib import Path
+import shutil
 import struct
 import sys
 import tempfile
@@ -476,6 +477,255 @@ class Speed(Folder):
         parts = card_check.PARTS
         self.assertEqual((parts[0][1], [b[1] for b in parts[1:]]), (0, [a[2] + 1 for a in parts[:-1]]))
         self.assertEqual(parts[-1][2], card_check.PLAYED_OUT)
+
+
+def windows_file(windows, clears=(), on=1, warm_up=60, frames=None):
+    """windows.txt. clears: how many in each window. frames: how many of the last window were drawn, if not all."""
+    clears = clears or [0] * len(windows)
+    rows = [f"{a} {b} {max(0, a - warm_up)} {b - a + 1} {n}" for (a, b), n in zip(windows, clears)]
+    if frames is not None:
+        rows[-1] = " ".join(rows[-1].split()[:3] + [str(frames), str(clears[-1])])
+    return f"s4 drawn windows 1\nwarm_up {warm_up}\nscene_clears_on {on}\nscene_clears {sum(clears)}\n{evidence.WINDOWS}\n" + "\n".join(rows) + "\n"
+
+
+class Windows(Folder):
+    def test_what_was_drawn(self):
+        good = windows_file([(20, 40), (90, 95)], (21, 0), warm_up=30)
+        self.file("windows.txt", good)
+        self.assertEqual(evidence.read_windows(self.at), dict(warm_up=30, clears_on=True, clears=21, windows={(20, 40): (0, 21, 21), (90, 95): (60, 6, 0)}))
+        for wrong in ("", good.replace("s4 drawn", "s4 other"), good.replace("90 95", "40 95"), good.replace("90 95 60", "90 95 91"), good + "x\n", good.replace("scene_clears 21", "scene_clears"),
+                      "\n".join(good.splitlines()[:5]) + "\n"):
+            self.file("windows.txt", wrong)
+            self.assertIsNone(evidence.read_windows(self.at), wrong)
+
+    def times(self, frames, ms=lambda f: 10.0):
+        self.file("times.txt", evidence.TIMES + "\n" + "".join(f"{f} {ms(f):.3f} {ms(f) - 3:.3f} 2.000 1.000\n" for f in frames))
+
+    def test_the_speed_of_each_window_alone(self):
+        both = [(100, 199), (500, 519)]
+        frames = [*range(100, 200), *range(500, 520)]
+        self.times(frames, lambda f: 20.0 if 150 <= f < 153 else 400.0 if f == 510 else 10.0)
+        lines = evidence.window_speed(self.at, both, True)
+        self.assertEqual(lines, [
+            "optimized game, window, frames 100-199: p50 10.00, p95 10.00, p99 20.00 ms, longest 20.00 ms in frame 150, 3 of 100 above 16.67 ms (3.0%), at most 3 in a row from frame 150"
+            ". p50 / p95 of it: the game 7.00 / 7.00, our side 2.00 / 2.00, waiting for the card 1.00 / 1.00 ms",
+            "optimized game, window, frames 500-519: p50 10.00, p95 10.00, p99 400.00 ms, longest 400.00 ms in frame 510, 1 of 20 above 16.67 ms (5.0%), at most 1 in a row from frame 510"
+            ". p50 / p95 of it: the game 7.00 / 7.00, our side 2.00 / 2.00, waiting for the card 1.00 / 1.00 ms"])
+        self.assertTrue(all(line.startswith("NOT OPTIMIZED game") for line in evidence.window_speed(self.at, both, False)))
+        self.times([f for f in frames if f not in (100, 500)])                    # drawn without a warm-up: the first one has no time
+        self.assertIn("frames 101-199", evidence.window_speed(self.at, both, True)[0])
+        for wrong in ([f for f in frames if f != 150], [99, *frames], frames[:-1], frames[:100]):
+            self.times(wrong)
+            self.assertEqual(evidence.window_speed(self.at, both, True), ["not measured: times.txt is of other frames"])
+        (self.at / "times.txt").unlink()
+        self.assertEqual(evidence.window_speed(self.at, both, True), ["not measured: no times.txt"])
+
+    def test_the_verdict_of_a_run_with_windows(self):
+        windows, samples = ((2950, 3000), (3210, 3230)), (2960, 3230)
+        drawn = {f for a, b in windows for f in range(a - 60, b + 1)}
+        def run(keep=drawn.__contains__, tv=lambda f: ("new", 700, 1), timed=drawn, say=windows_file(windows, (3, 4)), **k):
+            def change(folder):
+                (folder / "screens.txt").write_text(screens(tv=tv, keep=keep))
+                (folder / "windows.txt").write_text(say)
+                (folder / "times.txt").write_text(evidence.TIMES + "\n" + "".join(f"{f} 9.000 5.000 3.000 1.000\n" for f in sorted(timed) if any(a <= f <= b for a, b in windows)))
+            return Verdict.run_it(self, samples=samples, change=change, **{**dict(windows=windows, warm_up=60, fast=False), **k})
+        code, said = run()
+        self.assertEqual(code, 0, said)
+        self.assertIn("DIAGNOSTIC ONLY", said)
+        self.assertNotIn("PASS", said)
+        self.assertIn("WINDOW PLAYING 2950-3000, tv: 51 frames, 51 new pictures", said)
+        self.assertIn("WINDOW PAUSED 3210-3230, tv: 21 frames, 21 new pictures", said)
+        self.assertIn("SCENE CLEARS in the windows: 3 in 2950-3000, 4 in 3210-3230. 7 in all, switched on", said)
+        self.assertEqual(said.count("SPEED "), 2)
+        self.assertIn("SPEED NOT OPTIMIZED game, so its own part is far too slow, window, frames 2950-3000: p50 9.00", said)
+        self.assertIn("SPEED optimized game, window, frames 3210-3230", run(fast=True)[1])
+        # Nothing may be missing inside, nothing else may be drawn, and what is wrong inside is found in every frame
+        for keep, why in ((lambda f: f in drawn and f != 2970, "do not match"), (lambda f: f in drawn or f == 3100, "do not match"), (lambda f: f in drawn and f != 2900, "do not match")):
+            code, said = run(keep=keep)
+            self.assertEqual(code, 1, said)
+            self.assertIn("screens " + why, said)
+        self.assertIn("First failure: frame 2977: tv is black", run(tv=lambda f: ("new", 0 if f == 2977 else 700, 1))[1])
+        self.assertEqual(run(tv=lambda f: ("new", 0 if f == 2900 else 700, 1))[0], 0, "the warm-up is not judged")
+        self.assertIn("tv stands still for 21 frames while playing", run(tv=lambda f: ("new", 700, int(not 2960 <= f < 2980)))[1])
+        for say in ("", windows_file(windows, (3, 4), frames=20), windows_file(windows[:1]), windows_file(windows, warm_up=59)):
+            code, said = run(say=say)
+            self.assertEqual(code, 1, said)
+            self.assertIn("windows.txt does not say", said)
+        # Sparse pictures outside are allowed only when they were asked for
+        more = drawn | {2938 + n for n in range(3)} | {3518, 3519, 3520}
+        code, said = Verdict.run_it(self, samples=(2960, 3230, 3520), sample_only=True, windows=windows, warm_up=60, fast=False, change=lambda folder: [
+            (folder / "screens.txt").write_text(screens(keep=(drawn | {3518, 3519, 3520}).__contains__)), (folder / "windows.txt").write_text(windows_file(windows)), (folder / "times.txt").write_text("")])
+        self.assertEqual(code, 0, said)
+        self.assertEqual(run(keep=more.__contains__)[0], 1)
+
+
+class Light(Folder):
+    SIZE = 48, 40
+    WINDOWS = [(100, 400)]
+    SAMPLES = range(110, 400, 30)                          # ten of them
+
+    def scene(self, frame, add=0, box=0.0, value=255):
+        """A made-up scene of all shades that moves. add: light on all of it. box: share of the rows from the top that has `value`."""
+        w, h = self.SIZE
+        add = add if callable(add) else lambda x, y, n=add: n
+        rows = [bytes(v for x in range(w) for v in (*(value if y < box * h else min(255, max(0, 30 + (x * 5 + y * 3 + c * 11 + frame) % 180 + add(x, y))) for c in range(3)), 255)) for y in range(h)]
+        return b"".join(rows)
+
+    def run_of(self, name, light=lambda f: {}, clears=0, frames=500, windows=None, samples=None, head=None, change=None, script=None, extra=(), on=None, state="new", **k):
+        folder, windows = self.at / name, windows or self.WINDOWS
+        shutil.rmtree(folder, ignore_errors=True)
+        (folder / "pictures").mkdir(parents=True)
+        drawn = {f for a, b in windows for f in range(max(0, a - 60), b + 1)} | set(extra)
+        (folder / "frames.txt").write_text(log(frames, header=head, change=change))
+        (folder / "screens.txt").write_text(screens(frames, keep=drawn.__contains__, tv=lambda f: (state, 700, 1)))
+        (folder / "windows.txt").write_text(windows_file(windows, clears if isinstance(clears, tuple) else [clears] * len(windows), on=int(bool(clears)) if on is None else on, **k))
+        if script:
+            (folder / "extended.txt").write_text("s4 input script 1\n" + script)
+        w, h = self.SIZE
+        for f in samples or self.SAMPLES:
+            pixels = self.scene(f, **light(f))
+            (folder / f"pictures/{f}-tv.bmp").write_bytes(b"BM" + struct.pack("<I4xI", 54 + len(pixels), 54) + struct.pack("<IiiHH", 40, w, -h, 1, 32) + bytes(24) + pixels)
+        return folder
+
+    def judge(self, without=lambda f: {}, with_=lambda f: {}, a={}, b={}):
+        return self.tell(self.run_of("a", with_, **{"clears": 300, **a}), self.run_of("b", without, **b))
+
+    def tell(self, a, b):
+        kind, lines, first = evidence.judge_light(a, b)
+        self.assertEqual(first is None, kind == evidence.STAYS, lines)
+        return kind, first and first[0], "\n".join(lines)
+
+    def test_equal(self):
+        kind, _, said = self.judge()
+        self.assertEqual(kind, evidence.STAYS, said)
+        self.assertIn("scene clears: 300 in the run with them, 0 in the one without", said)
+        self.assertIn("hint: the light stays right without the clears, in every sample of 100-400", said)
+        self.assertRegex(said, r"110 tv: brightness \d+\.\d with, \d+\.\d without; near white 0\.0%, 0\.0%; black 0\.0%, 0\.0%; apart by 0 at most, 0\.00 on average, 0\.00% of it by more than 8")
+
+    def test_rounding_is_no_light(self):
+        """Up to 8 of 255 in single pixels was seen between equal runs. Not even all pixels, or a bias that comes with time, may trip it."""
+        for name, off in (("both ways", lambda f: lambda x, y: (x * 7 + y * 5 + f) % 17 - 8), ("all of them", lambda f: 8), ("all of them down", lambda f: -8),
+                          ("more with time", lambda f: (f - 100) * 8 // 300), ("only at the end", lambda f: 8 if f > 250 else 0)):
+            kind, _, said = self.judge(lambda f: dict(add=off(f)))
+            self.assertEqual(kind, evidence.STAYS, name + said)
+        # And at the line that makes a pixel white or black
+        for a, b, value in ((240, 248, "white"), (12, 4, "black")):
+            kind, _, said = self.judge(lambda f: dict(box=1, value=b), lambda f: dict(box=1, value=a))
+            self.assertEqual(kind, evidence.STAYS, value + said)
+
+    def test_some_edges_may_differ(self):
+        self.assertEqual(self.judge(lambda f: dict(add=lambda x, y: 90 * (x == 5 and y % 4 == 0)))[0], evidence.STAYS, "0.5% of the pixels")
+        self.assertEqual(self.judge(lambda f: dict(add=lambda x, y: 90 * (x == 5)))[0], evidence.UNCLEAR, "2%")
+
+    def test_light_that_feeds_back(self):
+        kind, since, said = self.judge(lambda f: dict(add=(f - 100) // 6))
+        self.assertEqual((kind, since), (evidence.GROWING, 170), said)
+        self.assertIn("hint: the light gets brighter and brighter without the clears", said)
+        kind, since, said = self.judge(lambda f: dict(add=(f - 100)))              # the same, faster: white before the window ends
+        self.assertEqual((kind, since), (evidence.WHITE, 200), "26% of it: " + said)
+        self.assertIn("hint: the light goes white from frame 200 without the clears (tv). Look at frame 200 of both runs", said)
+
+    def test_sudden_white(self):
+        kind, since, said = self.judge(lambda f: dict(box=0.6) if f >= 230 else {})
+        self.assertEqual((kind, since), (evidence.WHITE, 230), said)
+        self.assertIn("near white 0.0%, 60.0%", said)
+        kind, since, said = self.judge(lambda f: dict(box=0.9))
+        self.assertEqual((kind, since), (evidence.WHITE, 110))
+        self.assertIn("its first sample, so it was white before", said)
+
+    def test_black(self):
+        kind, since, said = self.judge(lambda f: dict(box=1, value=0) if f >= 290 else {})
+        self.assertEqual((kind, since), (evidence.DARK, 290), said)
+        kind, since, said = self.judge(with_=lambda f: dict(box=1, value=0) if f >= 290 else {})
+        self.assertEqual((kind, since), (evidence.UNCLEAR, 290), "the clears are what is wrong then: " + said)
+        dark = lambda f: dict(box=1, value=0)
+        self.assertEqual(self.judge(dark, dark)[0], evidence.UNCLEAR, "two black runs prove nothing")
+        few = lambda f: {} if f < 170 else dark(f)
+        self.assertEqual(self.judge(few, few)[0], evidence.UNCLEAR)
+
+    def test_one_bright_effect(self):
+        flash = lambda f: dict(box=1) if f in (200, 230) else {}
+        kind, _, said = self.judge(flash, flash)
+        self.assertEqual(kind, evidence.STAYS, "both have it: " + said)
+        kind, since, said = self.judge(flash)
+        self.assertEqual((kind, since), (evidence.UNCLEAR, 200), "one alone has it, and it goes away: " + said)
+        self.assertEqual(self.judge(lambda f: dict(box=1) if f == 380 else {})[0], evidence.UNCLEAR, "a single picture is no light that stays")
+
+    def test_brighter_all_the_time_is_unclear(self):
+        kind, since, said = self.judge(lambda f: dict(add=20))
+        self.assertEqual((kind, since), (evidence.UNCLEAR, 110), said)
+        self.assertIn("does not grow away: brighter by 20.0 of 255", said)
+        self.assertEqual(self.judge(lambda f: dict(add=20 + (f // 30) % 2 * 10))[0], evidence.UNCLEAR, "up and down is no growth")
+
+    def refused(self, words, **k):
+        kind, first, said = self.judge(**k)
+        self.assertEqual((kind, first), (None, -1), said)
+        self.assertIn(words, said)
+
+    def test_what_cannot_be_judged(self):
+        self.refused("the run that should have no clears had them on", b=dict(clears=5))
+        self.refused("the run that should have no clears had them on", b=dict(on=1))
+        self.refused("made none", a=dict(clears=0))
+        self.refused("made none", a=dict(clears=0, on=1))
+        self.refused("another script, and not the same inputs before frame 500", b=dict(head=dict(script="B" * 16)))
+        self.refused("did not play the same: first difference in frame 77: memory", b=dict(change=(77, "memory")))
+        self.refused("did not play the same", b=dict(head=dict(start_time="7")))
+        self.refused("another warm-up", b=dict(warm_up=59))
+        self.refused("other windows: 100-399 in one alone, 100-400 in one alone", b=dict(windows=[(100, 399)]))
+        self.refused("other windows: 420-450 in one alone", b=dict(windows=[(100, 400), (420, 450)]))
+        self.refused("other frames were drawn, first 20, so", b=dict(extra=(20,)))
+        self.refused("frame 110 tv is not a new picture", b=dict(state="old"))
+        self.refused("no sample of window 100-400 in common", b=dict(samples=[111]))
+        self.refused("no clear came in any window", a=dict(windows=[(100, 400), (420, 450)], clears=(0, 5), frames=460), b=dict(frames=401))
+
+    def test_files_that_are_missing_or_cut(self):
+        a, b = self.run_of("a", clears=300), self.run_of("b")
+        whole = (b / "windows.txt").read_text()
+        (b / "windows.txt").write_text(windows_file(self.WINDOWS, on=0, frames=300))
+        self.assertIn("window 100-400 was not drawn to its end in the run without the clears", self.tell(a, b)[2])
+        (b / "windows.txt").unlink()
+        self.assertIn("no usable windows.txt in the run without", self.tell(a, b)[2])
+        (b / "windows.txt").write_text(whole)
+        path = b / "pictures/200-tv.bmp"
+        path.write_bytes(path.read_bytes()[:-1])
+        self.assertIn("frame 200 tv: not a whole picture", self.tell(a, b)[2])
+        path.unlink()
+        kind, _, said = self.tell(a, b)
+        self.assertEqual(kind, evidence.STAYS)
+        self.assertIn("samples of one run alone are left out: 200", said)
+        (b / "frames.txt").write_text(log(500, end=""))
+        self.assertIn("does not say complete", self.tell(a, b)[2])
+
+    def test_a_longer_run_is_judged_by_what_both_have(self):
+        long = dict(windows=[(100, 400), (600, 700)], clears=(300, 100), frames=800, samples=[*self.SAMPLES, 650], extra=(500, 501))
+        kind, _, said = self.judge(a=long, b=dict(frames=401))
+        self.assertEqual(kind, evidence.STAYS, said)
+        self.assertIn("shared start: equal in part: frames 0 to 400, 401 of 800 here and 401 in the reference", said)
+        self.assertNotIn("650", said)
+        self.assertEqual(self.judge(lambda f: dict(box=1) if f > 300 else {}, a=long, b=dict(frames=401))[:2], (evidence.WHITE, 320))
+        # Other inputs later are fine, as long as somebody can see that the ones before are the same
+        script = lambda late: "5 1 pro a 0 0\n380 1 pro b 0 0\n401 1 pro %s 0 0\n" % late
+        self.assertEqual(self.judge(a=dict(long, script=script("a")), b=dict(frames=401, script=script("x"), head=dict(script="B" * 16)))[0], evidence.STAYS)
+        self.refused("not the same inputs", a=dict(long, script=script("a")), b=dict(frames=401, script=script("a").replace("380", "379"), head=dict(script="B" * 16)))
+
+    def test_the_worst_window_counts(self):
+        two = dict(windows=[(100, 200), (300, 400)], samples=[*range(110, 200, 20), *range(310, 400, 20)])
+        kind, since, said = self.judge(lambda f: dict(box=1) if 300 < f else {}, a=dict(two, clears=300), b=two)
+        self.assertEqual((kind, since), (evidence.WHITE, 310), said)
+        self.assertIn("window 100-200, tv, 5 samples: the light stays as it is with the clears", said)
+        kind, _, said = self.judge(lambda f: dict(box=1) if 300 < f else {}, a=dict(two, clears=(300, 0)), b=two)
+        self.assertEqual(kind, evidence.STAYS)
+        self.assertIn("window 300-400: no clear came in it, so it says nothing about them", said)
+
+    def test_alone(self):
+        a, b, c = self.run_of("a", clears=300), self.run_of("b"), self.run_of("c", lambda f: dict(box=1))
+        for args, code, words in (([a, b], 0, "LIGHT hint: the light stays right"), ([a, c], 1, "LIGHT hint: the light goes white from frame 110"), ([b, a], 1, "LIGHT not judged")):
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(evidence.main([*map(str, args), "--light"]), code)
+            self.assertIn(words, said.getvalue())
+        for wrong in ([a, "--light"], [a, b, "--light", "--until", "9"], [a, a, "--light"]):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                evidence.main(list(map(str, wrong)))
 
 
 class Totals(unittest.TestCase):

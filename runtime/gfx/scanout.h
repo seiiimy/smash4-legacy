@@ -362,6 +362,7 @@ private:
     meet();
     if (!packet.runs(keep_going)) return block(explain(packet.obstacle(keep_going)));
     const auto& b = packet.bindings;
+    expose(packet, 0);
     if (b.stream_out) {
       if (!stream(packet)) return false;
       if (error_) return true;                                        // left out, see keep_going
@@ -372,11 +373,7 @@ private:
     ++clock_;
     // Textures first: a surface that a texture sees in another way goes to memory. The targets of this draw come after,
     // so sampling one of them is refused.
-    for (uint32_t i = 0; i < packet.draw.shaders[1].sampler_count && i < DrawPacket::sampler_slots; ++i) {
-      const auto* entry = ppc::span(packet.draw.shaders[1].samplers + i * 12 + 8, 4, false);
-      const uint32_t slot = entry ? read(entry) : DrawPacket::sampler_slots;
-      if (slot < DrawPacket::sampler_slots) expose(b.stages[1].textures[slot]);
-    }
+    expose(packet, 1);
     latte::Targets targets;
     std::array<Color*, 8> color{};
     // Targets that start out black because this draw covers them. If nothing comes of it, memory still has what was there.
@@ -403,8 +400,10 @@ private:
     Depth* depth = nullptr;
     if (b.depth_control & 3) {
       const auto& d = b.depth;
-      if (d.view || !latte::DepthTarget::known(d.info & 7)) return block("unsupported depth target");
-      if (!(depth = depth_target(d.address, d.size, d.info >> 15 & 15, d.info & 7))) return block("depth target layout or memory");
+      const uint32_t slice = d.view & 2047;                            // DB_DEPTH_VIEW: the first one and the last one
+      if ((d.view & ~0xFFE7FFu) || d.view >> 13 != slice) return block("depth target with several slices");
+      if (!latte::DepthTarget::known(d.info & 7)) return block("unsupported depth target");
+      if (!(depth = depth_target(d.address, d.size, d.info >> 15 & 15, d.info & 7, true, slice))) return block("depth target layout or memory");
       targets.depth = &depth->pixels;
     }
     for (size_t i = 0; i < 8; ++i) for (size_t j = 0; j < i; ++j) if (color[i] && color[i] == color[j]) return block("one surface as two targets");
@@ -694,7 +693,7 @@ private:
     if (d.count < 3 || d.count > 6 || d.instances != 1 || (b.channel_masks >> (4 * target) & 15) != 15 || (b.color_control >> (8 + target) & 1) ||
         (b.color_control >> 16 & 255) != 0xCC || (b.alpha_test & 8) || b.alpha_to_mask || b.special || b.mode > 1 || !(b.scissor[0] >> 31) || (b.scissor[0] & 0x7FFF7FFF) ||
         (b.depth_control & 1) || ((b.depth_control & 2) && (b.depth_control >> 4 & 7) != 7) || (b.polygon >> 3 & 3)) return false;
-    if (Primitives::corners(d.shape) != 3) return false;
+    if (Primitives::corners(d.shape) != 3 || d.shape == RECTANGLES) return false;
     std::vector<unsigned> t;                     // the corners of its triangles
     Primitives shape(d.shape);
     for (unsigned i = 0; i < d.count; ++i) shape.add(i, [&](unsigned i, unsigned j, unsigned k) { t.insert(t.end(), {i, j, k}); return true; });
@@ -791,7 +790,14 @@ private:
     return true;
   }
   static uint32_t size_word(uint32_t pitch, uint32_t rows) { return (pitch / 8 - 1) | (pitch * rows / 64 - 1) << 10; }
-  Depth* depth_target(uint32_t address, uint32_t size, uint32_t mode, uint32_t kind, bool contents = true) {
+  // How far the banks and pipes of a slice are turned from those of the first one: see from_registers
+  static uint32_t turned(uint32_t mode, uint32_t slice) { return surface::macro_tiled(mode) ? slice * (mode < 12 ? 2 : 1) & 7 : 0; }
+  Depth* depth_target(uint32_t address, uint32_t size, uint32_t mode, uint32_t kind, bool contents = true, uint32_t slice = 0) {
+    if (slice) {
+      const uint64_t to = address + uint64_t(slice) * ((size >> 10 & 0xFFFFF) + 1) * 64 * latte::DepthTarget::bytes(kind);
+      if (!address || to > UINT32_MAX) return nullptr;
+      address = uint32_t(to);
+    }
     for (auto& d : depths_) if (d.address && d.address == address && d.size == size && d.mode == mode && d.pixels.kind == kind) { d.used = clock_; return &d; }
     const uint32_t pitch = ((size & 1023) + 1) * 8, rows = uint32_t(uint64_t((size >> 10 & 0xFFFFF) + 1) * 64 / pitch);
     const uint32_t each = latte::DepthTarget::bytes(kind), bytes = pitch * rows * each;
@@ -804,7 +810,7 @@ private:
     }
     let_go(*slot);
     slot->address = address; slot->bytes = bytes; slot->size = size; slot->mode = mode; slot->used = clock_;
-    if (const auto s = swizzles_.find(address); s != swizzles_.end() && surface::macro_tiled(mode)) slot->swizzle = s->second;
+    if (const auto s = swizzles_.find(address); s != swizzles_.end() && surface::macro_tiled(mode)) slot->swizzle = s->second; else slot->swizzle = turned(mode, slice);
     slot->pixels.kind = kind; slot->pixels.width = pitch; slot->pixels.height = rows;
     if (contents && in_the_copy(address, bytes) && card->can_take(*slot)) slot->card.waiting = true;
     else if (contents && !load(*slot)) { *slot = {}; return nullptr; }
@@ -837,8 +843,19 @@ private:
     }
     return true;
   }
+  // The textures of one of a draw's programs. A vertex program also runs here, for streams, for lines and in `covers`, where
+  // the surfaces are not at hand: so its textures are always in memory.
+  void expose(const DrawPacket& packet, unsigned stage) {
+    const auto& s = packet.draw.shaders[stage];
+    for (uint32_t i = 0; i < s.sampler_count && i < DrawPacket::sampler_slots; ++i) {
+      const auto* entry = ppc::span(s.samplers + i * 12 + 8, 4, false);
+      const uint32_t slot = entry ? read(entry) : DrawPacket::sampler_slots;
+      if (slot < DrawPacket::sampler_slots) expose(packet.bindings.stages[stage].textures[slot], !stage);
+    }
+  }
   // A texture may look at a surface we hold. Unless it is exactly that surface, it reads it through memory.
-  void expose(const std::array<uint32_t, 7>& t) {
+  // bytes: in any case.
+  void expose(const std::array<uint32_t, 7>& t, bool bytes_too) {
     if (!t[2]) return;
     const uint32_t format = t[1] >> 26;
     const uint32_t pitch = (1 + (t[0] >> 8 & 2047)) * 8, mode = t[0] >> 3 & 15, last = t[5] & 15;
@@ -861,7 +878,7 @@ private:
       for (auto& c : colors_) if (c.s.address && touches(at, bytes, c.s.address, c.s.bytes())) { carried_ += c.other; c.lasting |= c.frame != swaps_; }
       for (const auto& d : depths_) carried_ += d.other && d.address && touches(at, bytes, d.address, d.bytes);
       for (auto& c : colors_) if (c.s.address && touches(at, bytes, c.s.address, c.s.bytes())) {
-        if (plain && c.s.base() == t[2] && c.s.pitch == pitch && c.s.rows == top.height && c.s.format == format && c.s.mode == mode) whole(c, shape.width, shape.height);
+        if (!bytes_too && plain && c.s.base() == t[2] && c.s.pitch == pitch && c.s.rows == top.height && c.s.format == format && c.s.mode == mode) whole(c, shape.width, shape.height);
         else store(c);
       }
       for (auto& d : depths_) if (d.address && touches(at, bytes, d.address, d.bytes)) {
@@ -869,7 +886,10 @@ private:
         // the same for the next depth buffer there.
         const bool same = plain && (t[0] & 128) && d.address == (t[2] & ~2047u) && d.pixels.width == pitch && d.pixels.height == top.height && d.mode == mode && depth_format(d.pixels.kind) == format;
         if (same && surface::macro_tiled(mode)) swizzles_[d.address] = d.swizzle = t[2] >> 8 & 7;
-        if (!same || !card || !card->can_sample(d)) store(d);
+        // And those of each slice when it is one of several
+        if (const uint32_t start = t[2] & (macro ? ~2047u : ~0u); macro && !last && dim == surface::D2_ARRAY && (t[0] & 128) && d.pixels.width == pitch && d.pixels.height == top.height && d.mode == mode && depth_format(d.pixels.kind) == format &&
+            d.address >= start && (d.address - start) % d.bytes == 0) swizzles_[d.address] = d.swizzle = ((t[2] >> 8 & 7) + turned(mode, (d.address - start) / d.bytes)) & 7;
+        if (!same || bytes_too || !card || !card->can_sample(d)) store(d);
       }
     }
   }
@@ -960,22 +980,31 @@ private:
   }
   // A depth buffer we cannot describe is only put aside: a later draw that tests against it is refused by name.
   bool clear_depth(uint32_t address, uint32_t value, uint32_t stencil, uint32_t which) {
-    const auto* d = flat(address, 0x80);
+    const auto* d = address ? ppc::span(address, 0x80, false) : nullptr;
     if (!d) return true;
-    const uint32_t format = read(d + 20), image = read(d + 36);
+    // One slice or several, of a flat buffer, a row of them or a cube
+    const uint32_t dim = read(d), depth = dim == surface::CUBE ? std::max(read(d + 12), 6u) : read(d + 12), first = read(d + 0x78), slices = read(d + 0x7C);
+    if (read(d + 24)) return true;                                   // several samples: a draw into it is refused
+    if (dim != surface::D2 && dim != surface::D2_ARRAY && dim != surface::CUBE) { error_ = "clear of a depth buffer that is not flat"; return false; }
+    if (!slices || first >= depth || slices > depth - first) { error_ = "clear of a depth buffer without this slice"; return false; }
+    for (uint32_t i = 0; i < slices; ++i) if (!clear_depth(d, first + i, value, stencil, which)) return false;
+    return true;
+  }
+  bool clear_depth(const uint8_t* d, uint32_t slice, uint32_t value, uint32_t stencil, uint32_t which) {
+    const uint32_t format = read(d + 20), image = read(d + 36), depth = read(d) == surface::CUBE ? std::max(read(d + 12), 6u) : read(d + 12);
     const uint32_t kind = format == 5 ? 1 : format == 0x11 ? 3 : format == 0x811 ? 5 : format == 0x80E ? 6 : format == 0x81C ? 7 : 0;
-    const surface::Shape shape{surface::D2, read(d + 4), read(d + 8), 1, format, 0, read(d + 48), false, false};
-    const bool plain = kind && image && !(image & 255) && !read(d + 0x74) && !read(d + 0x78) && read(d + 0x7C) == 1 && shape.width &&
+    const surface::Shape shape{read(d), read(d + 4), read(d + 8), depth, format, 0, read(d + 48), false, false};
+    const bool plain = kind && image && !(image & 255) && !read(d + 0x74) && depth <= 2048 && shape.width &&
                        shape.width <= 8192 && shape.height && shape.height <= 8192 && shape.mode && shape.mode < 16;
     const auto l = plain ? surface::level(shape, 0) : surface::Level{};
     const float z = std::bit_cast<float>(value);
-    if (!plain || !l.size || l.size > 256 * 1024 * 1024 || !std::isfinite(z)) {
-      for (auto& k : depths_) if (k.address && k.address == image) let_go(k);
+    if (!plain || !l.size || l.size / depth > 256 * 1024 * 1024 || !std::isfinite(z) || (depth > 1 && l.mode != shape.mode)) {
+      for (auto& k : depths_) if (k.address && (k.address == image || (depth > 1 && touches(image, uint32_t(std::min<uint64_t>(l.size, 1u << 30)), k.address, k.bytes)))) let_go(k);
       return true;
     }
     ++clock_;
     meet();
-    Depth* slot = depth_target(image, size_word(l.pitch, l.height), shape.mode, kind, false);
+    Depth* slot = depth_target(image, size_word(l.pitch, l.height), shape.mode, kind, false, slice);
     if (!slot) return true;
     // The card needs a buffer that already has what this leaves alone
     if (card && ((which & 1 && (which & 2 || !slot->pixels.has_stencil())) || slot->card.newer || slot->card.waiting) && card->clear(*slot, which, z, (uint8_t)stencil)) {

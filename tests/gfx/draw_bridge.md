@@ -157,12 +157,67 @@ mipmaps, and refuses the other combinations by name. A texel outside of a textur
 a border has the border's color in the channels its format has, and 0 and 1 in the
 others. That is Vulkan's rule. It has not been checked on the console.
 
+A program can read one texture in several ways: through two samplers, with a comparison
+and without, and with `FETCH4`. On the card each way has a binding of its own, up to 18
+for a program. Texels by number and sizes take any of them.
+
+Vertex programs can read textures too (`GX2SetVertexTexture`), with every instruction but
+the slopes on the screen. They have no neighbours, so a level can only come from the
+instruction. The manuals do not say what a plain sample does there: slopes of zero would
+give the smallest level, a level of 0 the first one. Both end at the first level the
+sampler allows unless something above 0 is added, so that one case is refused. A program
+that streams vertices with a texture runs on the processor (`BY HAND`), and the bytes of a
+vertex program's textures are always put in memory for that.
+
+Shapes, where the registers alone do not say enough:
+
+- Rectangles by three corners (type 17). The chip works out the fourth. Mesa has given it
+  the corners with the right angle first (r600g,
+  [2012](https://lists.freedesktop.org/archives/mesa-dev/2012-August/026372.html)) and
+  second ([2017](https://lists.freedesktop.org/archives/mesa-dev/2017-August/166608.html)),
+  so the missing one is across from whichever corner has the right angle. They have to
+  [lie along the screen](https://lists.freedesktop.org/archives/mesa-dev/2014-August/066415.html)
+  and are not cut. What they carry goes on evenly from the three corners. Refused: slanted
+  ones, corners with different depths or w, depths past the limits, and culling, because
+  nothing says whether they have a side. The card gets two triangles from the processor.
+- Flat colors. With `PROVOKING_VTX_LAST` at 0 the first vertex counts, "D3D" in the R6xx 3D
+  registers. Line i of a loop has the color of vertex i, also the one that closes it, and
+  triangle i of a fan that of vertex i + 1
+  ([ARB_provoking_vertex](https://skia.googlesource.com/external/github.com/KhronosGroup/OpenGL-Registry/+/master/extensions/ARB/ARB_provoking_vertex.txt),
+  the same as [Direct3D 9](https://learn.microsoft.com/en-us/windows/win32/direct3d9/triangle-fans)).
+  Neither settles it for quads, and for polygons it is not known of the chip.
+- Polygon offset for points, lines and rectangles: only with `POLY_OFFSET_PARA_ENABLE`,
+  "Enables polygon offset for non-triangle primitives", and then the front's numbers (same
+  registers). Their depth is even, except along a line. Which slope a line would count
+  with is not written anywhere, so that is refused.
+
+A depth target can be one slice of several or one side of a cube, with its banks and pipes
+turned as for colors.
+
 Not supported, and refused by name: antialiased targets, geometry shaders,
-loops counted by a loop constant, subroutines, textures in vertex programs, textures
-with several samples or several cubes, a slice chosen by a fraction, rectangles by three
-corners (type 17), adjacency, points with another height
-than width or with a size from the vertex program, drawing into thick tiles or into one
-slice of a depth buffer, dual-source blending and logic operations.
+loops counted by a loop constant, subroutines, textures
+with several samples or several cubes, a slice chosen by a fraction, adjacency, points
+with a size from the vertex program, drawing into thick tiles, dual-source blending and
+logic operations. What a game might still ask for, as we judge it without having seen one do it:
+
+| Refused as | Would come from | Likely? |
+|---|---|---|
+| `unsupported raster state` | A geometry shader: particles or outlines | Possible, and the largest gap |
+| `unsupported control flow` | A loop with a constant number of turns that the compiler did not unroll, a subroutine | Possible in blurs and lights |
+| `relative ALU write ...` | An array of temporary values that is written by index. Reading one works | Possible, rare |
+| `unsupported OP2 n`, `unsupported OP3 n` | Integer division, `lit`, predicates that push | Possible, rare |
+| `color target layout or memory` | Drawing into a 3D texture, which GX2 gives thick tiles: a color table | Possible, once a scene |
+| `flat color of four corners or more` | Quads with an input that is not interpolated | Rare |
+| `points whose size the vertex program gives` | Point sprites | Rare: sprites are mostly quads |
+| `a filter between slices unlike the one within them` | A color table with its own filter in depth | Rare |
+| `texture overlaps a target being drawn` | Reading what is being drawn, which is not defined | Rare |
+| `texture with several samples`, `... several samples and slices` | Antialiasing | Rare |
+| `integer texture`, `texture byte order`, `unsupported texture format n` | Data in textures | Rare |
+| `color target with several slices`, `depth target with several slices` | A geometry shader that chooses the slice | Only with one |
+| `unsupported logic operation`, `unsupported blend equation` | Inverted cursors, two colors for one target | Very rare |
+| `a rectangle ...`, `polygon offset by the slope of a line` | See above | Very rare |
+| `a level from the screen in a vertex program` | A shader that forgot its level, with a sampler that adds one | Very rare |
+| `more textures and samplers together than bindings` | More than 18 pairs in one program | Very rare |
 
 `FETCH4` (instruction 15) gives one channel of the four texels that a filter would mix.
 AMD's R700 manual only names it, so the rules come from other places:
@@ -182,7 +237,7 @@ AMD's R700 manual only names it, so the rules come from other places:
   a sample, as in Direct3D 10.1.
 - Channel: the first one stored. Mesa's authors found that Evergreen ignores the
   channel order of the texture here. Cemu uses that order. When the two differ, the draw
-  counts as approximate. The card refuses a program that also samples such a texture.
+  counts as approximate.
 - Refused by name: cubes, three dimensions and textures with one row.
 
 On the card the place moves to the point where the four texels meet. There no rounding
@@ -270,8 +325,10 @@ lines never gets there. For tests `S4_LINES=bresenham` or `default` names the on
 that seems right. If the card has it wrong all the same, the report says that this is
 only a setting and draws pixel by pixel. With `exact` neither seems right, and with
 `none` all lines are refused by name. `--output --card` runs every test of lines with
-`exact` as well, and 400 random pictures with lines between triangles: depth, blending,
-scissor, clipping, alpha test, dropped pixels, two targets and all three kinds of inputs.
+`exact` as well, and 800 random pictures with lines, points and rectangles between
+triangles: depth and its offset, blending, scissor, clipping, alpha test, dropped pixels,
+two targets and all three kinds of inputs. Points of a size the card lacks, or higher than
+wide, go the same way as those lines, and so does whatever has an offset and no back.
 
 Two things are worked out in the shader because cards disagree about them:
 sines, and the upper half of an integer product. An Intel UHD 630 on Windows
@@ -324,7 +381,8 @@ the card has to agree with the processor about every bit. `S4_SEEDS=1000` tries 
 other scenes, and `random_textures` 3,000 other textures instead of 400: any kind,
 format, layout, filter and view over random bytes. `random_lines` draws 600 pictures
 of separate lines, strips and loops, or 6,000. It keeps a hundredth of a pixel away
-from what is not known of the console. `S4_FILL=0` to `255` puts that byte into all of the card's memory that
+from what is not known of the console. `random_uses` reads one texture in four to seven ways at
+once, 400 times in a pixel program and 400 in a vertex program. `S4_FILL=0` to `255` puts that byte into all of the card's memory that
 nobody has written yet: a picture that depends on the number read something it should
 not have. It works in normal runs too. A card that draws signs in half floats loses one of the two codes for
 -1, so there the scenes avoid it. `S4_SIGNED=1` includes it.
@@ -449,7 +507,20 @@ time to save pictures, and `SPEED` lines give the median, 95%, 99%, the longest 
 its frame, how many took more than 1/60 of a second and the longest row of those.
 Loading, the start of each match and the rest of it have a line each. Such a run waits for no
 window, so this is how long the work takes, not how evenly it is shown. A run that
-leaves frames out writes no `times.txt` and prints no `SPEED`.
+leaves frames out writes no `times.txt` and prints no `SPEED`, except for windows.
+
+`--draw-from-to 2673-3190,5400-6000` plays everything and draws every frame of these
+windows and nothing outside. Each window has a `SPEED` line of its own, which also
+splits the time into the game, our side and waiting for the card, and says whether the
+game's code was optimized (`--fast`). Without that the game's part is far too slow, and
+only our side and the waiting say something. The 60 frames before each window
+(`--warm-up`) are drawn and neither judged nor timed. `windows.txt` says what was drawn.
+
+What a window can and cannot show: when drawing starts again the renderer looks at all
+textures and buffers anew, because the game's notes about changes went by meanwhile.
+(`--sample-only` alone does not do that, and may show an old texture for up to 16 drawn
+frames.) What the game makes in every frame is there after one frame. What it makes once,
+long before the window, is missing in it.
 
 ### Checking for accumulated light
 
@@ -470,6 +541,44 @@ Both approaches can remove intentional history. The checker reports
 `SCENE CLEARS` and marks affected runs as diagnostic. Inspect the pictures
 separately. Strict rendering and CPU comparison retain the original contents.
 
-The rounding described above may be all that was wrong with the light. To find out, run
-the same match with `S4_SCENE_CLEARS=0` in the environment, which switches the
-provisional clears off. If the light stays right, they should go.
+The rounding described above may be all that was wrong with the light. To find out, play
+the same windows with the clears and without them. `--no-scene-clears` is the same as
+`S4_SCENE_CLEARS=0` in the environment.
+
+```powershell
+python tools/card_check.py private/complete "$env:WUA" --light-check --rematch-result
+python tools/card_check.py private/complete "$env:WUA" --light-check --no-scene-clears --same-light-as private/card-check-<the first>
+python tools/run_evidence.py private/card-check-<the first> private/card-check-<the second> --light
+```
+
+A run of single pictures cannot answer this. The light collects over frames in a row, and
+with three of them the target still holds a picture of hundreds of frames ago, so it would
+look wrong without the clears for that reason alone. `--light-check` draws all of these:
+
+| Frames | Warm-up from | What is there |
+|---|---|---|
+| 2,673-3,190 | 2,613, a black screen | The first match appears, its clock starts in 2,903 |
+| 5,400-6,000 | 5,340 | The middle of it |
+| 13,163-13,763 | 13,103, a black screen | The second match on another stage, its clock starts in 13,390 |
+
+Alone it plays 13,764 frames and draws 1,945. With `--rematch-result` it plays 25,501 and
+draws 2,059. Until 13,763 both draw the same frames, so only the clears can tell them apart.
+The last of the three commands judges two runs that are already there.
+
+`LIGHT` lines give, for each picture of both, the mean brightness, how much is nearly white
+or black, and how far the two are apart. The verdict for each window is one of these:
+
+- It stays: at most 1% of the pixels are more than 8 of 255 apart. Two equal runs were up
+  to 8 apart by rounding, so rounding alone never counts against a run.
+- It goes white (or black) from a frame on: a fifth of the picture or more, in the run
+  without the clears alone, in two samples at least and to the end of the window.
+- It gets brighter and brighter: the mean moves away by 4 of 255 or more, and upwards in
+  three steps of four. The light feeds back and is not white yet.
+- Unclear: anything else, such as the same distance all the time. Then either run may be
+  the wrong one. The clears can remove light that belongs there.
+
+Nothing is judged when the second run had clears or the first none, or when the inputs, the
+frame hashes up to the end of the shorter run, the windows or the frames drawn are not the
+same. It is a hint. Growth too slow to show in ten seconds stays unseen. Look at the
+pictures, and if the light stays right the clears should go. Nobody has run this on the
+real game yet.

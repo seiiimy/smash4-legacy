@@ -4,11 +4,14 @@
     python tools/run_evidence.py private/card-check-a private/card-check-b --until 3190    # routes that part at frame 3190
     python tools/run_evidence.py private/card-check-a --rematch                            # what its pictures say about the second match
     python tools/run_evidence.py private/card-check-a --rematch-result                     # and about the end of it
+    python tools/run_evidence.py private/card-check-a private/card-check-b --light         # whether the light stays right without the
+                                                                                           # scene clears: a had them, b did not
 
-Reads frames.txt, screens.txt, times.txt and pictures/ of each folder. Prints numbers and names, never pictures.
+Reads frames.txt, screens.txt, times.txt, windows.txt and pictures/ of each folder. Prints numbers and names, never pictures.
 SPDX-License-Identifier: GPL-3.0-or-later
 """
 import argparse
+import operator
 from pathlib import Path
 import re
 import struct
@@ -169,6 +172,55 @@ def read_times(folder):
         last = int(frame)
         times[last] = float(ms)
     return times
+
+
+WINDOWS = "first last drawn_from frames scene_clears"
+
+
+def read_windows(folder):
+    """windows.txt of a run that drew only some stretches: {"warm_up", "clears_on", "clears", "windows": {(first, last): (drawn from,
+    frames drawn in it, scene clears in it)}}. None: there is none, or it is not whole."""
+    try:
+        lines = (Path(folder) / "windows.txt").read_text(encoding="utf8").splitlines()
+    except (OSError, UnicodeError):
+        return None
+    heads = [re.fullmatch(name + r" ([0-9]{1,20})", line) for name, line in zip(("warm_up", "scene_clears_on", "scene_clears"), lines[1:4])]
+    if len(lines) < 6 or lines[0] != "s4 drawn windows 1" or not all(heads) or lines[4] != WINDOWS:
+        return None
+    windows, end = {}, -1
+    for line in lines[5:]:
+        if not re.fullmatch(r"[0-9]{1,20}( [0-9]{1,20}){4}", line):
+            return None
+        first, last, start, frames, clears = map(int, line.split())
+        if not end < first <= last or start > first:
+            return None
+        windows[first, last] = start, frames, clears
+        end = last
+    warm_up, on, clears = (int(m[1]) for m in heads)
+    return {"warm_up": warm_up, "clears_on": bool(on), "clears": clears, "windows": windows}
+
+
+def window_speed(folder, windows, optimized, tick=TICK):
+    """SPEED of each window without its warm-up, from times.txt, with what the time went to. windows: [(first, last)]."""
+    try:
+        lines = (Path(folder) / "times.txt").read_text(encoding="utf8").splitlines()
+    except (OSError, UnicodeError):
+        return ["not measured: no times.txt"]
+    if not lines or lines[0] != TIMES or not all(re.fullmatch(r"[0-9]{1,20}( [0-9]{1,12}\.[0-9]{3}){4}", line) for line in lines[1:]):
+        return ["not measured: times.txt is not whole"]
+    rows = [(int(line.split()[0]), [float(v) for v in line.split()[1:]]) for line in lines[1:]]
+    # Without a warm-up the first frame of a window comes after a gap and has no time
+    frames = [f for first, last in windows for f in range(first, last + 1)]
+    if [f for f, _ in rows] not in (frames, [f for f in frames if f not in {first for first, _ in windows}]):
+        return ["not measured: times.txt is of other frames"]
+    out = []
+    for first, last in windows:
+        some = {f: v for f, v in rows if first <= f <= last}
+        for line in speed({f: v[0] for f, v in some.items()}, [("window", first, last)], tick):
+            at = lambda which, percent: sorted(v[which] for v in some.values())[(len(some) * percent + 99) // 100 - 1]
+            parts = ", ".join(f"{name} {at(i, 50):.2f} / {at(i, 95):.2f}" for i, name in ((1, "the game"), (2, "our side"), (3, "waiting for the card")))
+            out.append(f"{'optimized game' if optimized else 'NOT OPTIMIZED game, so its own part is far too slow'}, {line}. p50 / p95 of it: {parts} ms")
+    return out
 
 
 def speed(times, parts, tick=TICK):
@@ -586,6 +638,174 @@ def judge_result(folder, rows, samples, route=REMATCH, gamepad=True):
     return kind, out, (since, why)
 
 
+# ---- whether the light stays right without the provisional scene clears ----
+# Two equal runs were up to 8 of 255 apart in some pixels, by rounding alone. So a pixel counts as different only beyond that, and every
+# verdict against a run needs such pixels: rounding cannot make one, however many pixels it is in.
+ROUNDING = 8
+FEW = 0.01                                                     # share of the pixels that may be further apart: edges, sparks, a particle or two
+NEAR_WHITE, NEAR_BLACK = 245, 8                                # the first like REVIEW of card_check, the second like Small
+GONE = 0.2                                                     # share that is white (or black) in one run alone. A lamp or a hit is smaller
+GROWS = 4.0                                                    # by so much the mean brightness must move away over a window. Rounding goes both ways and
+                                                               # moves the mean of a whole picture by less than 1. Half of ROUNDING would need a bias in every pixel
+ENOUGH_LIT = 3                                                 # samples of a window that show something. With fewer nothing can be said to stay
+STAYS, WHITE, DARK, GROWING, UNCLEAR = "stays", "white", "black", "growing", "unclear"
+
+
+def light_of(one, two):
+    """What two pictures of one moment have of light. White and black: only where the other one is clearly not, so a pixel that rounding
+    carries over the line does not count."""
+    (w, h, p), (w2, h2, q) = read_picture(one), read_picture(two)
+    if (w, h) != (w2, h2):
+        raise ValueError(f"{w} x {h} and {w2} x {h2}")
+    n = w * h
+    a, b = [p[c::4] for c in range(3)], [q[c::4] for c in range(3)]
+
+    def every(planes, test):                                   # 1 for each pixel whose three colors all pass, as one large number
+        table, out = bytes(map(test, range(256))), -1
+        for plane in planes:
+            out &= int.from_bytes(plane.translate(table), "big")
+        return out
+    share = lambda bits: bits.bit_count() / n
+    white = [every(x, lambda v: v >= NEAR_WHITE) for x in (a, b)]
+    black = [every(x, lambda v: v < NEAR_BLACK) for x in (a, b)]
+    nearly = [every(x, lambda v: v >= NEAR_WHITE - ROUNDING) for x in (a, b)]
+    dim = [every(x, lambda v: v < NEAR_BLACK + ROUNDING) for x in (a, b)]
+    far = [bytes(map(abs, map(operator.sub, x, y))) for x, y in zip(a, b)]
+    beyond, table = 0, bytes(v > ROUNDING for v in range(256))
+    for plane in far:
+        beyond |= int.from_bytes(plane.translate(table), "big")
+    mean = [sum(map(sum, x)) / (3 * n) for x in (a, b)]
+    return dict(mean=mean, white=[share(v) for v in white], black=[share(v) for v in black], worst=max(map(max, far)), apart=sum(map(sum, far)) / (3 * n),
+                beyond=share(beyond), whitened=share(white[1] & ~nearly[0]), blackened=share(black[1] & ~dim[0]))
+
+
+def light_in(seen):
+    """The verdict for the samples of one window on one screen: [(frame, light_of)] in order. Returns (kind, first frame it is about, words)."""
+    def from_then_on(bad):
+        """The first sample from which all to the end of the window are bad, two at least: one that recovers is an effect, not light that piles up."""
+        since = []
+        for f, s in seen:
+            since = since + [f] if bad(s) else []
+        return since[0] if len(since) > 1 else None
+    white, dark = from_then_on(lambda s: s["whitened"] >= GONE), from_then_on(lambda s: s["blackened"] >= GONE)
+    if white is not None:
+        return WHITE, white, f"goes white from frame {white} without the clears" + (", its first sample, so it was white before" if white == seen[0][0] else "")
+    if dark is not None:
+        return DARK, dark, f"goes black from frame {dark} without the clears"
+    lit = [(f, s) for f, s in seen if min(s["black"]) < 0.99]
+    far = [f for f, s in seen if s["beyond"] > FEW]
+    if not far:
+        if len(lit) < ENOUGH_LIT:
+            return UNCLEAR, seen[0][0], f"only {len(lit)} samples show anything, and it takes {ENOUGH_LIT}"
+        return STAYS, None, "stays as it is with the clears"
+    # Away from A, over the window: the last third against the first one, and upwards in three steps of four. The last sample must be
+    # visibly brighter. An effect that comes and goes fails that.
+    away = [s["mean"][1] - s["mean"][0] for _, s in lit]
+    third = max(1, len(away) // 3)
+    if len(away) >= ENOUGH_LIT:
+        rise = sum(away[-third:]) / third - sum(away[:third]) / third
+        up = sum(y > x for x, y in zip(away, away[1:]))
+        if rise >= GROWS and up * 4 >= 3 * (len(away) - 1) and lit[-1][1]["beyond"] > FEW and away[-1] > 0:
+            return GROWING, far[0], f"gets brighter and brighter without the clears, by {rise:.1f} of 255 in this window and visibly from frame {far[0]} on, and is not white yet at its end"
+    lean = sum(away) / len(away) if away else 0.0
+    return UNCLEAR, far[0], (f"is not the same in {len(far)} of {len(seen)} samples, first {far[0]}, and does not grow away: "
+                             f"{'brighter' if lean > 0 else 'darker'} by {abs(lean):.1f} of 255 without the clears. Either run may be the wrong one")
+
+
+def same_inputs(a, b, end):
+    """Whether two runs got the same inputs before frame `end`, by the scripts that card_check leaves in their folders."""
+    try:
+        both = [[line.split() for line in (Path(x) / "extended.txt").read_text(encoding="utf8").splitlines()[1:]] for x in (a, b)]
+        both = [[line for line in lines if line and int(line[0]) < end] for lines in both]
+    except (OSError, UnicodeError, ValueError):
+        return False
+    return both[0] == both[1]
+
+
+def judge_light(a, b, screens=("tv", "gamepad")):
+    """a drew with the provisional scene clears, b without them, in the same windows. Either may be the longer run: their common start must
+    be the same, and the windows and samples that both have are compared. Returns (kind, lines, first bad frame with its reason or None).
+    kind is one of the words above, or None: not judged. A hint: a person looks at the pictures."""
+    out, runs = [], [read_windows(a), read_windows(b)]
+    no = lambda why: (None, out + [f"not judged: {why}"], (-1, f"the light was not judged: {why}"))
+    if not all(runs):
+        return no("no usable windows.txt in " + " and ".join(name for name, run in zip(("the run with the clears", "the run without"), runs) if not run))
+    out.append(f"scene clears: {runs[0]['clears']} in the run with them, {runs[1]['clears']} in the one without")
+    if runs[1]["clears"] or runs[1]["clears_on"]:
+        return no("the run that should have no clears had them on")
+    if not runs[0]["clears_on"] or not runs[0]["clears"]:
+        return no("the run that should have clears made none, so nothing tells the two apart")
+    logs = [Log(Path(x) / "frames.txt") for x in (a, b)]
+    good, lines, first = compare_logs(*logs, whole=False)
+    out.append("shared start: " + lines[-1])
+    if not good:
+        return no("the two did not play the same: " + "; ".join(lines))
+    end = min(max(log.rows) for log in logs) + 1
+    if logs[0].header["script"] != logs[1].header["script"] and not same_inputs(a, b, end):
+        return no(f"another script, and not the same inputs before frame {end}")
+    if runs[0]["warm_up"] != runs[1]["warm_up"]:
+        return no(f"another warm-up: {runs[0]['warm_up']} and {runs[1]['warm_up']} frames")
+    common = [w for w in runs[0]["windows"] if w in runs[1]["windows"]]
+    other = sorted({w for run in runs for w in run["windows"]} - set(common))
+    if [w for w in other if w[1] < end]:                       # both played there, so one should have drawn it too
+        return no("other windows: " + ", ".join(f"{x}-{y} in one alone" for x, y in other))
+    if not common:
+        return no("no window in common")
+    for x, y in common:
+        cut = [name for name, run in zip(("with", "without"), runs) if run["windows"][x, y][1] != y - x + 1]
+        if cut:
+            return no(f"window {x}-{y} was not drawn to its end in the run {' and the one '.join(cut)} the clears")
+    idle = [w for w in common if not runs[0]["windows"][w][2]]
+    out += [f"window {x}-{y}: no clear came in it, so it says nothing about them" for x, y in idle]
+    common = [w for w in common if w not in idle]
+    if not common:
+        return no("no clear came in any window that both have")
+    rows, found = [read_screens(x) for x in (a, b)], []
+    if not all(rows):
+        return no("no usable screens.txt")
+    drawn = [{f for f in r if f <= common[-1][1]} for r in rows]
+    if drawn[0] != drawn[1]:                                   # what is on a surface can come from any frame before
+        return no(f"other frames were drawn, first {min(drawn[0] ^ drawn[1])}, so more than the clears tells the two apart")
+    for x, y in common:
+        for screen in screens:
+            have = [{int(m[1]) for m in (re.fullmatch(r"([0-9]{1,9})-" + screen, p.stem) for p in (Path(side) / "pictures").glob("*.bmp")) if m and x <= int(m[1]) <= y}
+                    for side in (a, b)]
+            both = sorted(have[0] & have[1])
+            if have[0] ^ have[1]:
+                out.append(f"{x}-{y} {screen}: samples of one run alone are left out: {', '.join(map(str, sorted(have[0] ^ have[1])))}")
+            if not both:
+                if screen == "tv":
+                    return no(f"no sample of window {x}-{y} in common")
+                continue
+            seen = []
+            for f in both:
+                if any(f not in r or r[f][screen][0] != "new" for r in rows):
+                    if screen == "tv":
+                        return no(f"frame {f} {screen} is not a new picture of that frame")
+                    out.append(f"{f} {screen}: left out, an older picture")
+                    continue
+                try:
+                    s = light_of(*(Path(side) / "pictures" / f"{f}-{screen}.bmp" for side in (a, b)))
+                except (OSError, ValueError) as error:
+                    return no(f"frame {f} {screen}: {error}")
+                seen.append((f, s))
+                out.append(f"{f} {screen}: brightness {s['mean'][0]:.1f} with, {s['mean'][1]:.1f} without; near white {s['white'][0]:.1%}, {s['white'][1]:.1%}; "
+                           f"black {s['black'][0]:.1%}, {s['black'][1]:.1%}; apart by {s['worst']} at most, {s['apart']:.2f} on average, {s['beyond']:.2%} of it by more than {ROUNDING}")
+            if not seen:
+                continue
+            kind, since, words = light_in(seen)
+            found.append((kind, since, screen, words))
+            out.append(f"window {x}-{y}, {screen}, {len(seen)} samples: the light {words}")
+    worst = min(found, key=lambda v: ((WHITE, DARK, GROWING, UNCLEAR, STAYS).index(v[0]), v[1] or 0))
+    kind, since, screen, words = worst
+    if kind == STAYS:
+        return kind, out + ["hint: the light stays right without the clears, in every sample of " + ", ".join(f"{x}-{y}" for x, y in common)
+                            + ". Look at the last pictures of each window before the clears go"], None
+    text = {WHITE: f"the light goes white from frame {since} without the clears", DARK: f"the picture goes black from frame {since} without the clears",
+            GROWING: f"the light {words}", UNCLEAR: f"unclear: the light {words}"}[kind]
+    return kind, out + [f"hint: {text} ({screen}). Look at frame {since} of both runs"], (since, text)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Where two runs of the game part ways.")
     parser.add_argument("one", type=Path)
@@ -593,7 +813,10 @@ def main(argv=None):
     parser.add_argument("--until", type=int, help="the inputs are the same only before this frame")
     parser.add_argument("--rematch", action="store_true", help="look only at the pictures of one run of card_check --rematch, finished or not, and say which screens they show")
     parser.add_argument("--rematch-result", action="store_true", help="the same for a run of card_check --rematch-result: whether the second match ended, with results and the selection after them")
+    parser.add_argument("--light", action="store_true", help="two runs that drew the same windows (card_check --light-check or --draw-from-to), the first with the provisional scene clears and the second without: whether the light stays right. One may be shorter")
     args = parser.parse_args(argv)
+    if args.light and (args.two is None or args.rematch or args.rematch_result or args.until is not None):
+        parser.error("--light takes two runs and nothing else")
     if (args.rematch or args.rematch_result) != (args.two is None) or args.rematch and args.rematch_result:
         parser.error("--rematch and --rematch-result take one run, and a comparison takes two")
     if args.two is None:
@@ -605,6 +828,10 @@ def main(argv=None):
         return 1 if bad else 0
     if args.one.resolve() == args.two.resolve():
         parser.error("use two runs")
+    if args.light:
+        _, lines, bad = judge_light(args.one, args.two)
+        print("\n".join("LIGHT " + line for line in lines))
+        return 1 if bad else 0
     good, lines, _ = compare_logs(Log(args.one / "frames.txt"), Log(args.two / "frames.txt"), args.until is None, args.until)
     print("\n".join("LOG " + line for line in lines))
     same, lines, first = compare_folders(args.one, args.two, args.until)

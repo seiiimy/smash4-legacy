@@ -34,6 +34,24 @@ every frame. REMATCH END says what came after the second match, by the pictures 
 SPEED says how long the frames of each part of the route took and how many took more than 1/60 of a second, only when every frame
 was drawn. A run that draws some pictures has no speed.
 
+--draw-from-to 2673-3190,13163-13763 plays the whole run and draws EVERY frame of these windows and nothing outside, which costs
+no more there than --sample-only does. The 60 frames before each window (--warm-up) are drawn too, and neither judged nor timed:
+light that is handed on from frame to frame needs them to settle. What the game draws once and long before a window is missing in
+it. SPEED then has a line for each window, with the parts of the game, of our side and of waiting for the card. With --sample-only
+the pictures outside the windows are drawn as well, with the two frames before each. DIAGNOSTIC ONLY is the best it says.
+
+--light-check picks three windows and their pictures on the known route: the start of the first match, its middle, and the start of
+the second one. It answers whether the provisional scene clears (see tests/gfx/draw_bridge.md) are still needed, and how fast frames
+in a row are. Alone it ends after the last window: 13,764 frames, 1,945 of them drawn. With --rematch-result it is one run that does
+both, with 25,501 and 2,059. Up to where the short one ends both draw the same frames, so that nothing but the clears tells them
+apart. Light collects over frames in a row, so it takes two runs, with and without the clears:
+
+    python tools/card_check.py private/complete "<your .wua>" --light-check --rematch-result
+    python tools/card_check.py private/complete "<your .wua>" --light-check --no-scene-clears --same-light-as private/card-check-<the first>
+
+LIGHT compares the pictures of the windows that both have and says whether the light stays right without the clears, goes white from
+some frame, grows, or that it is unclear. It is a hint: it can fail a run, never excuse one. Look at the pictures.
+
 --rematch-short-untried is an experiment of less than half the length: it quits the first match from its pause. Nobody has
 seen the game take that yet.
 
@@ -77,6 +95,15 @@ AT_THE_END = ("15500,16500,17500,18500,19500,20300,20560,20607,20650,20737,20860
               + ",".join(str(f + LATER) for f in (11100, 11400, 11800, 12100, 12160, 12300, 12600, 12880)) + ",24060,24420,24780,25140,25380,25500")
 RESULT_SAMPLES = "10650,10850,11100,11400,11800"        # of the first match, to know the second ones by
 PLAYED_OUT = 25501
+# For --light-check. The match is on screen from 2673, its clock runs from 2903, and 3190 pauses it. The second one starts as many frames
+# after its Plus. Each warm-up begins on the black screen of the loading, so that what is drawn once at the start of a match is there.
+# The middle one comes after both pauses, and what the first window left is still on the card.
+WARM_UP = 60
+SECOND_SHOWN = evidence.REMATCH["again"] + 2673 - 2410
+LIGHT_WINDOWS = ((2673, 3190), (5400, 6000), (SECOND_SHOWN, SECOND_SHOWN + 600))
+# About one a second. All that --rematch-result takes in these windows is here too, so that both runs have the same ones.
+LIGHT_SAMPLES = ("2700,2760,2820,2880,2940,3000,3050,3100,3160,3190,5400,5460,5500,5560,5620,5680,5740,5800,5860,5930,6000,"
+                 "13190,13250,13310,13370,13430,13490,13540,13600,13650,13700,13763")
 # For SPEED: loading and first use apart from the match itself. Both pauses of the first match are over in 3650.
 PARTS = (("start, menus and loading", 0, 2902), ("first match with its pauses, most of it drawn for the first time", 2903, 3649),
          ("first match", 3650, 10502), ("results, selection and loading", 10503, evidence.REMATCH["clock"] - 1),
@@ -370,10 +397,12 @@ def verdict(out, args, code, script, samples, console):
     if not rows:
         bad.append((-1, "no usable screens.txt"))
     elif not args.fixture:
-        if args.sample_only:
-            expected = {f - n for f in samples for n in range(3) if f >= n}
+        windows = getattr(args, "windows", ())
+        if args.sample_only or windows:
+            expected = {f - n for f in samples for n in range(3) if f >= n} if args.sample_only else set()
+            expected.update(f for a, b in windows for f in range(max(0, a - args.warm_up), b + 1))
             if rows.keys() != expected:
-                bad.append((-1, "sparse screens do not match the requested samples and their lead-in"))
+                bad.append((-1, "screens do not match the requested windows, samples and their lead-in" if windows else "sparse screens do not match the requested samples and their lead-in"))
         elif len(rows) != args.frames or next(reversed(rows)) != args.frames - 1:
             bad.append((-1, "expected one screen record per requested frame"))
         if not args.script_is_known and not samples:
@@ -381,17 +410,33 @@ def verdict(out, args, code, script, samples, console):
                 if not any(row[name][0] == "new" and row[name][1] >= evidence.BLACK for row in rows.values()):
                     bad.append((-1, f"no visible new {name} picture in custom run"))
         enough = 10500 if args.timed_match else 3521
-        if args.script_is_known and not args.sample_only and args.frames < enough:
+        if args.script_is_known and not args.sample_only and not windows and args.frames < enough:
             bad.append((-1, f"the run ends before both pauses and the play after them were seen: it needs {enough} frames"))
         parts = evidence.stretches(script, 2940, min(args.frames - 1, getattr(args, "match_end", 10499))) if args.frames > 2940 and args.script_is_known else []
-        if getattr(args, "rematch_result", False):
+        if getattr(args, "rematch_result", False) or getattr(args, "light_check", False):
             start, end = args.route["clock"] + 40, min(args.frames - 1, args.route["up"] - 30)
             parts += [("PLAYING", start, end)] if start <= end else []
-        _, lines, first = evidence.judge(rows, parts, samples, args.gamepad, args.sample_only, args.static)
-        print("\n".join(lines))
-        bad += [first] if first else []
+        if windows:                                            # in them nothing is missing, so they are judged like a whole run
+            inside = [(kind, max(a, x), min(b, y)) for kind, a, b in parts for x, y in windows if max(a, x) <= min(b, y)]
+            _, lines, first = evidence.judge({f: row for f, row in rows.items() if any(x <= f <= y for x, y in windows)}, inside, (), args.gamepad, False, args.static)
+            print("\n".join("WINDOW " + line for line in lines))
+            bad += [first] if first else []
+        if not windows or args.sample_only:
+            _, lines, first = evidence.judge(rows, parts, samples, args.gamepad, args.sample_only, args.static)
+            print("\n".join(lines))
+            bad += [first] if first else []
+        else:
+            bad += [first for first in (evidence.judge(rows, (), samples, args.gamepad)[2],) if first]
         bad += look_at_samples(out, samples, ("tv", "gamepad") if args.gamepad else ("tv",), args.black)
-    if not args.sample_only:
+    if getattr(args, "windows", ()):
+        done = evidence.read_windows(out)
+        asked = {(a, b): (max(0, a - args.warm_up), b - a + 1) for a, b in args.windows}
+        if not done or {w: v[:2] for w, v in done["windows"].items()} != asked:
+            bad.append((-1, "windows.txt does not say that every frame of the windows was drawn"))
+        else:
+            print(f"SCENE CLEARS in the windows: {', '.join(f'{v[2]} in {a}-{b}' for (a, b), v in done['windows'].items())}. {done['clears']} in all, switched {'on' if done['clears_on'] else 'off'}")
+            print("\n".join("SPEED " + line for line in evidence.window_speed(out, args.windows, args.fast)))
+    elif not args.sample_only:
         took = evidence.read_times(out)
         # A well-formed timing file can still belong to a longer run.
         if took and (not rows or any(f >= args.frames or f not in rows for f in took)):
@@ -418,6 +463,11 @@ def verdict(out, args, code, script, samples, console):
         same, lines, first = evidence.compare_folders(out, args.same_as)
         print("\n".join("SAME AS, picture " + line for line in lines))
         bad += [] if same else [(first[0] if first else -1, "a picture is not the one of the reference")]
+    if getattr(args, "same_light_as", None):
+        mine = evidence.read_windows(out)                      # whichever has none is the one without
+        _, lines, first = evidence.judge_light(*((out, args.same_light_as) if mine and mine["clears_on"] else (args.same_light_as, out)))
+        print("\n".join("LIGHT " + line for line in lines))
+        bad += [first] if first else []
     if getattr(args, "clear_signed_scene", False) and not re.fullmatch(r"SCENE CLEARS [0-9]+, diagnostic only", last("SCENE CLEARS ")):
         bad.append((-1, "missing scene clear count"))
     if args.where == "both":
@@ -438,9 +488,16 @@ def verdict(out, args, code, script, samples, console):
     if last("NO GRAPHICS CARD"):
         print("UNAVAILABLE -", last("NO GRAPHICS CARD"))
         return 3
-    label = "DIAGNOSTIC ONLY" if args.sample_only or args.fixture or last("SCENE CLEARS ") else "PASS"
+    label = "DIAGNOSTIC ONLY" if args.sample_only or args.fixture or getattr(args, "windows", ()) or last("SCENE CLEARS ") else "PASS"
     print("NOT YET" if bad else label, "- inspect the images separately for visual correctness")
     return 1 if bad else 0
+
+
+def windows_of(value):
+    windows = [span(part) for part in value.split(",")]
+    if any(b[0] <= a[1] for a, b in zip(windows, windows[1:])):
+        raise argparse.ArgumentTypeError("windows go in order and do not overlap, like 2673-3190,13163-13763")
+    return tuple(windows)
 
 
 def in_order(*lists):
@@ -463,6 +520,11 @@ def arguments(argv=None):
     parser.add_argument("--frames", type=int)
     parser.add_argument("--pictures")
     parser.add_argument("--sample-only", action="store_true", help="draw each requested frame and two preceding frames, skipping intermediate graphics history")
+    parser.add_argument("--draw-from-to", dest="windows", type=windows_of, default=(), metavar="A-B,C-D", help="diagnostic only: play everything and draw every frame of these windows and nothing outside, or with --sample-only the pictures outside too")
+    parser.add_argument("--warm-up", type=int, default=WARM_UP, help="frames before each window that are drawn and neither judged nor timed")
+    parser.add_argument("--light-check", action="store_true", help="diagnostic only: --draw-from-to with three windows of the known route and their pictures. Alone it ends after the last one, and with --rematch-result the same run answers that too")
+    parser.add_argument("--no-scene-clears", action="store_true", help="switch the provisional scene clears off, like S4_SCENE_CLEARS=0")
+    parser.add_argument("--same-light-as", type=Path, metavar="FOLDER", help="folder of a run with the same windows. One of the two had the scene clears and the other not: whether the light stays right without them")
     parser.add_argument("--clear-signed-scene", action="store_true", help="diagnostic only: clear the first signed RGB10A2 scene target on reuse after a swap")
     parser.add_argument("--before", type=Path, help="frames.txt of an earlier run of the same script. All of it must agree")
     parser.add_argument("--same-as", type=Path, help="folder of another run of the same script. Its log and its pictures must agree")
@@ -476,6 +538,16 @@ def arguments(argv=None):
     args = parser.parse_args(argv)
     if args.clear_signed_scene and args.where != "card":
         parser.error("--clear-signed-scene is only for --with card")
+    if args.clear_signed_scene and args.no_scene_clears:
+        parser.error("--clear-signed-scene and --no-scene-clears are opposites")
+    if args.light_check and (args.windows or args.script or args.fixture or args.rematch_look or args.rematch_short_untried or args.timed_match or args.rematch):
+        parser.error("--light-check goes alone or with --rematch-result")
+    if args.light_check:
+        args.windows = LIGHT_WINDOWS
+    if not 0 <= args.warm_up <= 100000 or args.warm_up != WARM_UP and not args.windows:
+        parser.error("--warm-up is for --draw-from-to")
+    if args.same_light_as and not args.windows:
+        parser.error("--same-light-as needs --light-check or --draw-from-to")
     if args.timed_match and args.fixture:
         parser.error("--timed-match requires the real game")
     if (args.rematch_look or args.rematch_short_untried) and args.fixture:
@@ -491,6 +563,9 @@ def arguments(argv=None):
         args.timed_match = args.rematch_look
         # What is loading may be black here, because these runs never end in PASS
         args.black = args.black + [(args.route["over"] if args.rematch_short_untried else REMATCH + 1, args.route["again"] + 400)]
+    if args.light_check and not alone:                     # that run, cut after the last window
+        args.rematch = alone = True
+        args.frames = LIGHT_WINDOWS[-1][1] + 1 if args.frames is None else args.frames
     if alone:
         args.timed_match = args.gamepad = args.sample_only = True
         args.black = args.black + [(args.route["over"] + 1, 12179), (REMATCH + 1, REMATCH + 400)]
@@ -499,10 +574,13 @@ def arguments(argv=None):
         args.black = args.black + [(UP + 1, PLAYED_OUT)]
     if args.rematch_short_untried:
         args.match_end = 3199
+    if args.windows and args.rematch:                      # the screens are known by pictures outside the windows
+        args.sample_only = True
     if args.frames is None:
         args.frames = SHORT + 1701 if args.rematch_short_untried else PLAYED_OUT if args.rematch_result else 14601 if args.rematch else 12101 if args.timed_match else FRAMES
     if args.pictures is None:
         args.pictures = (SHORT_SAMPLES if args.rematch_short_untried else LOOK_SAMPLES if args.rematch_look
+                         else in_order(LOOK_SAMPLES, RESULT_SAMPLES, AT_THE_END, LIGHT_SAMPLES) if args.light_check
                          else in_order(LOOK_SAMPLES, RESULT_SAMPLES, AT_THE_END) if alone
                          else f"{STAGE_SAMPLES},{MATCH_SAMPLES},{REMATCH_SAMPLES},{AT_THE_END}" if args.rematch_result
                          else f"{STAGE_SAMPLES},{MATCH_SAMPLES},{REMATCH_SAMPLES}" if args.rematch else MATCH_SAMPLES if args.timed_match else SHOWN)
@@ -511,8 +589,12 @@ def arguments(argv=None):
     if args.frames < 1 or not re.fullmatch(r"\d{1,9}(,\d{1,9})*", args.pictures):
         parser.error("use a positive frame count and comma-separated picture numbers")
     samples = [int(f) for f in args.pictures.split(",") if int(f) < args.frames]
-    if args.sample_only and not samples:
-        parser.error("no picture falls within the requested run")
+    if args.windows and not args.sample_only:              # the usual pictures of a route are not all in the windows. The others are not drawn
+        samples = [f for f in samples if any(a <= f <= b for a, b in args.windows)]
+    if (args.sample_only or args.windows) and not samples:
+        parser.error("no picture falls within the requested run" + (" and its windows" if args.windows else ""))
+    if args.windows and args.windows[-1][1] >= args.frames:
+        parser.error(f"the last window ends in {args.windows[-1][1]}, and the run has {args.frames} frames")
     if args.rematch:                                      # without known screens to compare with, hours of playing prove nothing
         lacks = [f for f in args.route["selection"] if f < args.frames and f not in samples]
         if not any(a <= f <= b for f in samples for a, b in args.route["match"]):
@@ -538,6 +620,8 @@ def main():
             game = Path(text(game).splitlines()[0].strip().lstrip("\ufeff"))
         if not game or game.suffix.lower() != ".wua" or not game.is_file():
             parser.error("the .wua was not found")
+    if args.same_light_as and not evidence.read_windows(args.same_light_as):
+        parser.error("--same-light-as needs the folder of a run with windows: it has no usable windows.txt")
     if not (folder / "build.ninja").is_file() or not image.is_file():
         parser.error("this folder has no build")
     if args.fast:
@@ -549,9 +633,9 @@ def main():
         program = build(folder, work / "card-src", args.jobs)
     out = Path(tempfile.mkdtemp(prefix="card-check-", dir=private))
     script = args.script or ROOT / "tools/native-preview/GamePad-Pro.txt"
-    if args.timed_match:
+    if args.timed_match:                                   # --light-check has those of --rematch-result, however early it ends
         script = out / "extended.txt"
-        script.write_text(timed_inputs(args.rematch, args.rematch_result), encoding="utf8")
+        script.write_text(timed_inputs(args.rematch, args.rematch_result or args.light_check), encoding="utf8")
     if args.rematch_short_untried:
         script = out / "extended.txt"
         script.write_text(short_inputs(), encoding="utf8")
@@ -561,6 +645,16 @@ def main():
     if args.sample_only:
         command.append("--sample-only")
         print("Sparse diagnostic. Intermediate pictures and timings do not represent continuous rendering.")
+    if args.windows:
+        command += ["--draw-from-to", ",".join(f"{a}-{b}" for a, b in args.windows), "--warm-up", str(args.warm_up)]
+        drawn = {f for a, b in args.windows for f in range(max(0, a - args.warm_up), b + 1)}
+        if args.sample_only:
+            drawn.update(f - n for f in samples for n in range(3) if f >= n)
+        print(f"Drawing every frame of {', '.join(f'{a}-{b}' for a, b in args.windows)}, after a warm-up of {args.warm_up} frames each that is neither judged nor timed: {len(drawn)} frames in all.")
+    environment = dict(os.environ)
+    if args.no_scene_clears:
+        environment["S4_SCENE_CLEARS"] = "0"
+        print("The provisional scene clears are switched off.")
     if args.clear_signed_scene:
         command.append("--clear-signed-scene")
         print("Diagnostic only. Signed scene history is being cleared.")
@@ -569,7 +663,7 @@ def main():
     print(f"Playing {args.frames} frames in the background. Results: {out.name}", flush=True)
     started = time.monotonic()
     with (out / "console.txt").open("wb") as log:
-        code = subprocess.run(command, cwd=out, stdin=subprocess.DEVNULL, stdout=log, stderr=log, creationflags=QUIET, env=dict(os.environ)).returncode
+        code = subprocess.run(command, cwd=out, stdin=subprocess.DEVNULL, stdout=log, stderr=log, creationflags=QUIET, env=environment).returncode
     seconds = time.monotonic() - started
     console = text(out / "console.txt").splitlines()
     for line in console:

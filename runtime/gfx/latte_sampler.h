@@ -60,6 +60,12 @@ public:
   Kind kind() const { return kind_; }
   bool cube() const { return kind_ == CUBE; }
   bool line() const { return line_; }
+  bool ready() const { return count_; }
+  unsigned sampler() const { return sampler_; }
+  // For a vertex program, which has no pixels beside it: whether a sample whose level comes from the screen could take
+  // another one than the first. Without slopes the level is 0 or below everything, and both end at the same one unless
+  // something above 0 is added. See tests/gfx/draw_bridge.md.
+  bool needs_screen(float added) const { return wants_lod() && !(added + bias_ <= 0); }
   bool exchanged() const { return channels_[0] != 0; }    // the game's first channel is not the first one stored
   std::array<float, 2> shift{};                  // texels of whichever level is read, added to where it is read
   // One texel by its number, as the game sees it.

@@ -67,6 +67,30 @@ def main():
             expected = [f"SAMPLE through frame {f}: 0 drawn, 0 approximate, 0 left out, 0 scene clears" for f in (3, 9)]
             if samples != (expected if sparse else []) or "DRAWN 0 of 0 draws" not in result.stderr:
                 sys.exit("BAD: missing or unexpected sample counters")
+        # Windows: every frame of them and of their warm-up, nothing else but the pictures asked for with the two frames before, and
+        # times of the windows alone. The game itself does not notice.
+        def drawn(*more, code=0, frames=700):
+            result = subprocess.run([program, "--image", OUT / "gen/image.bin", "--script", OUT / "input.txt", "--frames", str(frames), "--log", "short.txt", *more],
+                                    cwd=directory, stderr=subprocess.PIPE, text=True)
+            if result.returncode != code:
+                sys.exit(f"BAD: {more} ended with {result.returncode}")
+            return result.stderr
+        column = lambda name: [int(line.split()[0]) for line in (pathlib.Path(directory) / name).read_text().splitlines()[1:]]
+        drawn()
+        plain = (pathlib.Path(directory) / "short.txt").read_bytes()
+        draw, windows = ("--draw", "cpu", "--draw-from-to", "20-50,612-640"), [*range(20, 51), *range(612, 641)]
+        for more, warm_up, outside in (((), 60, []), (("--warm-up", "5", "--sample-only"), 5, [7, 8, 9, 698, 699])):
+            said = drawn(*draw, "--pictures", "20,50,640" + (",9,700" if outside else ""), *more, frames=700)
+            expected = sorted({f for a, b in ((20, 50), (612, 640)) for f in range(max(0, a - warm_up), b + 1)} | set(outside))
+            if column("screens.txt") != expected or column("times.txt") != windows or (pathlib.Path(directory) / "short.txt").read_bytes() != plain:
+                sys.exit("BAD: other frames than the windows were drawn or timed, or drawing changed the game")
+            rows = [f"{a} {b} {max(0, a - warm_up)} {b - a + 1} 0" for a, b in ((20, 50), (612, 640))]
+            if (pathlib.Path(directory) / "windows.txt").read_text().splitlines()[1:] != [f"warm_up {warm_up}", "scene_clears_on 0", "scene_clears 0", "first last drawn_from frames scene_clears", *rows]:
+                sys.exit("BAD: windows.txt does not say what was drawn")
+            if [int(line.split()[3][:-1]) for line in said.splitlines() if line.startswith("SAMPLE ")] != ([9] if outside else []) + [20, 50, 640]:
+                sys.exit("BAD: pictures of other frames than asked for")
+        for wrong in (("--draw-from-to", "20-50"), ("--draw", "cpu", "--warm-up", "5"), (*draw, "--pictures", "51"), *(("--draw", "cpu", "--draw-from-to", w) for w in ("50-20", "20-50,50-60", "20", "20-", "20-50,", "20-700", "a-b", ""))):
+            drawn(*wrong, code=2)
     print("PASS: built, and two runs of 600 frames are the same. Everything is in", OUT)
 
 

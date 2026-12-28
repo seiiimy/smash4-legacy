@@ -2,6 +2,7 @@
 //
 //     headless --image image.bin --script input.txt --frames N --log out.txt [--game game.wua] [--saves folder]
 //              [--time ticks] [--from frame] [--check-restore every] [--draw card|cpu|both [--pictures 1500,2940]]
+//              [--sample-only] [--draw-from-to 2673-3190,13250-13850 [--warm-up 60]]
 //              [--probe-update-only --probe-base-files DIR --probe-pictures]
 //
 // --saves is only read: this program never changes it. Without it the game finds no save data.
@@ -9,6 +10,10 @@
 // --check-restore E: after every E frames go back 7 and play them again; they must end the same.
 // --draw: draw it too, on the graphics card or slowly on the CPU, and save the frames named by --pictures in pictures/.
 // Drawing never changes the game: the log is the same with and without it.
+// --sample-only: draw only the frames named by --pictures and the two before each.
+// --draw-from-to: draw every frame of these windows and nothing else, or with --sample-only those of --pictures too. The
+// frames of --warm-up before each window are drawn and neither judged nor timed: see draw_windows.h. times.txt then has the
+// frames of the windows alone, and windows.txt says what was drawn.
 // Two runs with the same arguments must write identical logs. The log has hashes and counts, no game data. Times and
 // the game's own messages go to stderr. Exit: 0 all frames done, 1 the game stopped or a check failed, 2 wrong use.
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -72,10 +77,13 @@ int main(int argc, char** argv) {
 #endif
   const char *image = nullptr, *script_path = nullptr, *log_path = nullptr;
   uint64_t frames = 0, from = 0, every = 0, time = 0;
+  driver::DrawWindows windows;
   os::Options options;
   bool profile_seen = false;
   bool inspect_draws = false, sample_only = false, clear_signed_scene = false, probe_pictures = false;
   std::string draw_with, picture_frames;
+  const char* draw_from_to = nullptr;
+  bool warm_up_seen = false;
   const std::vector<std::string> args = arguments(argc, argv);
   for (size_t i = 1; i < args.size(); i += 2) {
     const std::string k = args[i];
@@ -101,6 +109,8 @@ int main(int argc, char** argv) {
     else if (k == "--saves") options.saves = v;
     else if (k == "--draw") draw_with = v;
     else if (k == "--pictures") picture_frames = v;
+    else if (k == "--draw-from-to") draw_from_to = v;
+    else if (k == "--warm-up") { warm_up_seen = true; ok = number(v, windows.warm_up) && windows.warm_up <= 100000; }
     else if (k == "--frames") ok = number(v, frames);
     else if (k == "--from") ok = number(v, from);
     else if (k == "--time") ok = number(v, time);
@@ -113,6 +123,7 @@ int main(int argc, char** argv) {
   if (!options.valid_outfits()) { std::fputs("outfits require --profile legacy and a complete game\n", stderr); return 2; }
   if (!picture_frames.empty() && draw_with.empty()) { std::fputs("--pictures needs --draw\n", stderr); return 2; }
   if (sample_only && picture_frames.empty()) { std::fputs("--sample-only needs --pictures\n", stderr); return 2; }
+  if (draw_from_to ? draw_with.empty() : warm_up_seen) { std::fputs("--warm-up needs --draw-from-to, and that needs --draw\n", stderr); return 2; }
   if (clear_signed_scene && draw_with != "card") { std::fputs("--clear-signed-scene requires --draw card\n", stderr); return 2; }
   if (sample_only) std::fputs("Diagnostic samples only. Intermediate graphics history is incomplete.\n", stderr);
   if (probe_pictures && (!options.probe_update_only || !options.partial_archives || draw_with.empty() || picture_frames.empty())) {
@@ -132,6 +143,7 @@ int main(int argc, char** argv) {
   }
   driver::Script script;
   std::string problem;
+  if (draw_from_to && !windows.read(draw_from_to, frames, problem)) { std::fprintf(stderr, "%s\n", problem.c_str()); return 2; }
   if (!script.read(script_path, problem)) { std::fprintf(stderr, "%s\n", problem.c_str()); return 2; }
   FILE* log = std::fopen(log_path, "wb");
   if (!log) { std::fprintf(stderr, "cannot write %s\n", log_path); return 2; }
@@ -140,7 +152,10 @@ int main(int argc, char** argv) {
   hash_commands = gfx::sink;
   if (!draw_with.empty()) {
     pictures = std::make_unique<driver::Pictures>();
+    pictures->windows = windows;
     if (!pictures->open(draw_with, picture_frames, problem, clear_signed_scene)) { std::fprintf(stderr, "%s\n", problem.c_str()); return 2; }
+    if (const uint64_t* lost = windows && !sample_only ? pictures->outside() : nullptr) { std::fprintf(stderr, "picture %llu is outside the windows: it needs --sample-only\n", (unsigned long long)*lost); return 2; }
+    for (const auto& w : windows.all) std::fprintf(stderr, "WINDOW %llu-%llu: every frame is drawn, and from %llu on for the warm-up\n", (unsigned long long)w.first, (unsigned long long)w.last, (unsigned long long)w.from);
   }
   if (inspect_draws) draw_probe = std::make_unique<gfx::DrawProbe>();
   if (options.probe_update_only) std::fputs("diagnostic incomplete base title\n", log);
@@ -157,14 +172,14 @@ int main(int argc, char** argv) {
     const uint64_t f = driver::frame();
     if (every) driver::capture();
     if (options.probe_update_only) { graphics.begin_frame(); gfx::sink = inspect; }
-    const bool drawing = pictures && (!sample_only || pictures->near_sample(f));
+    const bool drawing = pictures && (windows ? windows.drawn(f) || (sample_only && pictures->near_sample(f)) : !sample_only || pictures->near_sample(f));
     if (pictures) { gfx::sink = probe_pictures ? inspect_and_draw : draw; pictures->drawing = drawing; }
     if (drawing) pictures->before(f);
     const driver::Step s = driver::step(script.at(f));
     if (pictures) {
       gfx::sink = hash_commands;                          // the replayed frames are not drawn
       if (!drawing) pictures->skipped();
-      else if (s == driver::Step::Done) pictures->after(f, sample_only);
+      else if (s == driver::Step::Done) pictures->after(f, sample_only || windows);
       if (s != driver::Step::Done || (f + 1) % 600 == 0 || f + 1 == frames) pictures->report();
       if (s != driver::Step::Done || f + 1 == frames) pictures->finish();
     }

@@ -178,12 +178,12 @@ public:
     VkCommandPoolCreateInfo pool{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pool.queueFamilyIndex = family_;
     VkFenceCreateInfo fence{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    std::vector<VkDescriptorSetLayoutBinding> bindings(1 + DrawPacket::sampler_slots);
+    std::vector<VkDescriptorSetLayoutBinding> bindings(1 + latte::Translation::most_uses);
     for (uint32_t i = 0; i < bindings.size(); ++i)
       bindings[i] = {i, i ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, i ? VkShaderStageFlags(VK_SHADER_STAGE_FRAGMENT_BIT) : VkShaderStageFlags(stages), nullptr};
     VkDescriptorSetLayoutCreateInfo layout{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     layout.bindingCount = (uint32_t)bindings.size(); layout.pBindings = bindings.data();
-    const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, sets * 3}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sets * DrawPacket::sampler_slots}};
+    const VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, sets * 3}, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sets * latte::Translation::most_uses}};
     VkDescriptorPoolCreateInfo descriptors{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     descriptors.maxSets = sets; descriptors.poolSizeCount = 2; descriptors.pPoolSizes = sizes;
     // Parts of the large buffer: one for each batch, then the streamed vertices. All of it is one binding, so its size has a limit.
@@ -198,16 +198,21 @@ public:
       if (vkAllocateCommandBuffers(device_, &buffer, &k.command)) { why = "Vulkan ran out of memory"; return false; }
     }
     if (vkCreateDescriptorSetLayout(device_, &layout, nullptr, &set_layout_)) { why = "Vulkan ran out of memory"; return false; }
+    // The textures of vertex programs, in a set of their own: few draws have any
+    for (auto& i : bindings) i.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    layout.bindingCount = latte::Translation::most_uses; layout.pBindings = bindings.data() + 1;
+    if (vkCreateDescriptorSetLayout(device_, &layout, nullptr, &vertex_layout_)) { why = "Vulkan ran out of memory"; return false; }
+    const VkDescriptorSetLayout both[] = {set_layout_, vertex_layout_};
     const VkPushConstantRange push{stages, 0, 4};
     VkPipelineLayoutCreateInfo pipe{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-    pipe.setLayoutCount = 1; pipe.pSetLayouts = &set_layout_; pipe.pushConstantRangeCount = 1; pipe.pPushConstantRanges = &push;
+    pipe.setLayoutCount = 2; pipe.pSetLayouts = both; pipe.pushConstantRangeCount = 1; pipe.pPushConstantRanges = &push;
     if (vkCreatePipelineLayout(device_, &pipe, nullptr, &layout_) || !make_buffer(ring_, ring_size_, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)) { why = "Vulkan ran out of memory"; return false; }
     VkDescriptorSetLayoutBinding three[3];
     for (uint32_t i = 0; i < 3; ++i) three[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     layout.bindingCount = 3; layout.pBindings = three;
     const VkPushConstantRange numbers{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(retile::Push)};
     if (vkCreateDescriptorSetLayout(device_, &layout, nullptr, &tile_sets_)) { why = "Vulkan ran out of memory"; return false; }
-    pipe.pSetLayouts = &tile_sets_; pipe.pPushConstantRanges = &numbers;
+    pipe.setLayoutCount = 1; pipe.pSetLayouts = &tile_sets_; pipe.pPushConstantRanges = &numbers;
     if (vkCreatePipelineLayout(device_, &pipe, nullptr, &tile_layout_)) { why = "Vulkan ran out of memory"; return false; }
     // For comparing: S4_TILES=0 leaves all of that to the processor. Then the report has no pictures into the card's memory.
     const char* tiles = std::getenv("S4_TILES");
@@ -232,10 +237,10 @@ public:
     if (b.polygon >> 3 & 3) return fail("polygons drawn as points or lines");
     const unsigned corners = Primitives::corners(d.shape);
     if (!corners) return fail(latte::primitive(d.shape));
-    if (!wide_enough(packet, corners)) return false;
+    if (!wide_enough(packet, corners, to.depth)) return false;
     float bias[2][3]{};
     unsigned passes = 1;                                               // 2: the front of all triangles, then the back
-    if (corners == 3 && !offset(packet, to.depth, bias, passes)) return false;
+    if (!Primitives::upright(d.shape) && !offset(packet, to.depth, bias, passes)) return false;
     assume_ = to.assume;
 
     // Shaders
@@ -268,12 +273,13 @@ public:
     if (!ready(packet, *vertex, pixel, *to.memory, low)) return false;
 
     // Textures. The samplers check views and layouts the same way as for drawing on the CPU.
-    std::array<VkDescriptorImageInfo, DrawPacket::sampler_slots> views{};
-    std::array<Image*, DrawPacket::sampler_slots> sampled{};
+    // The vertex program's come last. By pixel the processor has run it, and its textures' bytes are in memory: see expose.
+    constexpr unsigned each = latte::Translation::most_uses;
+    std::array<VkDescriptorImageInfo, 2 * each> views{};
+    std::array<Image*, 2 * each> sampled{};
     phases.enter(Phases::Textures);
-    for (unsigned i = 0; i < DrawPacket::sampler_slots; ++i) if (pixel->from.textures[i]) {
-      if (!texture(packet, i, pixel->from, to, views[i], sampled[i])) return false;
-    }
+    for (unsigned i = 0; i < pixel->from.uses.size(); ++i) if (!texture(packet, 1, pixel->from.uses[i], to, views[i], sampled[i])) return false;
+    for (unsigned i = 0; i < vertex->from.uses.size(); ++i) if (!texture(packet, 0, vertex->from.uses[i], to, views[each + i], sampled[each + i])) return false;
 
     // Targets
     std::array<Image*, 8> color{};
@@ -295,11 +301,18 @@ public:
     const uint32_t view_side = std::bit_ceil(std::max(width, height) + 2);
     if (by_pixel_) {
       phases.enter(Phases::Corners);
+      // The vertex program's textures: only whether one of them is being drawn. Their bytes are in memory.
+      const auto& s = packet.draw.shaders[0];
+      for (uint32_t i = 0; i < s.sampler_count && i < DrawPacket::sampler_slots; ++i) if (const auto* p = ppc::span(s.samplers + i * 12 + 8, 4, false)) {
+        latte::Sampler one;
+        one.later = true;
+        if (!one.prepare(b.stages[0], word(p), word(p), *to.textures, to.memory)) return fail(one.fault);
+      }
       const size_t corner = 4 + 4 * inputs.count, most = segment_ / 8 / (3 * corner) * (3 * corner);
       pixels_.assign(part_.begin(), part_.end());
       if (part_.empty()) {
         latte::Raster lines(packet);
-        if (!lines.pixels(width, height, view_side, to.memory, to.assume, pixels_)) return fail(lines.fault);
+        if (!lines.pixels(width, height, view_side, to.depth ? to.depth->pixels.kind : 0, to.memory, to.assume, pixels_)) return fail(lines.fault);
         if (pixels_.size() > most) {                                   // half of a batch and more: this draw in several parts
           const auto all = std::move(pixels_);
           bool ok = true;
@@ -314,7 +327,7 @@ public:
     }
     // Data. After the pictures, because sending those can empty the buffer.
     phases.enter(Phases::Data);
-    if (!room(need(packet, *vertex, pixel) + pixels_.size() * 4, "a draw with too much data") || (sets_used_ == sets && !flush())) return false;
+    if (!room(need(packet, *vertex, pixel) + pixels_.size() * 4, "a draw with too much data") || (sets_used_ + 2 > sets && !flush())) return false;
     uint32_t base = 0;
     std::array<uint32_t, latte::TABLE_WORDS> table{};
     bool from_card = false;
@@ -358,8 +371,12 @@ public:
     }
 
     VkDescriptorSet set;
-    if (!describe(pixel, views, set)) return false;
+    if (!describe(set_layout_, unsigned(pixel->from.uses.size()), views.data(), set)) return false;
     vkCmdBindDescriptorSets(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set, 0, nullptr);
+    if (!vertex->from.uses.empty()) {
+      if (!describe(vertex_layout_, unsigned(vertex->from.uses.size()), views.data() + each, set)) return false;
+      vkCmdBindDescriptorSets(command_, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 1, 1, &set, 0, nullptr);
+    }
     vkCmdPushConstants(command_, layout_, stages, 0, 4, &base);
     if (!dynamic(packet, width, height)) return true;                 // nothing inside the scissor
     if (by_pixel_) { const VkViewport all{0, 0, float(view_side), float(view_side), 0, 1}; vkCmdSetViewport(command_, 0, 1, &all); }
@@ -386,6 +403,7 @@ public:
     for (unsigned i = 0; i < 4; ++i) strides[i] = to[i].stride;
     const Shader* s = shader(packet, 0, {}, 0, 8, &strides);
     if (!s) return false;
+    if (!s->from.uses.empty()) return fail("textures in a program that streams vertices");      // the processor does it then
     const auto& d = packet.draw;
     const uint32_t total = d.count * d.instances;
     if ((total + latte::STREAM_GROUP - 1) / latte::STREAM_GROUP > limits_.maxComputeWorkGroupCount[0]) return fail("too many streamed vertices");
@@ -448,7 +466,7 @@ public:
       if (vkCreateComputePipelines(device_, compiled_, 1, &info, nullptr, &pipeline)) { pipeline = VK_NULL_HANDLE; return fail("the graphics driver refused a pipeline"); }
     }
     VkDescriptorSet set;
-    if (!describe(nullptr, {}, set)) return false;
+    if (!describe(set_layout_, 0, nullptr, set)) return false;
     vkCmdBindPipeline(command_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     vkCmdBindDescriptorSets(command_, VK_PIPELINE_BIND_POINT_COMPUTE, layout_, 0, 1, &set, 0, nullptr);
     vkCmdPushConstants(command_, layout_, stages, 0, 4, &base);
@@ -993,7 +1011,7 @@ private:
   std::array<Batch, 3> batches_;
   unsigned now_ = 0;                             // the batch being written
   VkCommandBuffer command_ = VK_NULL_HANDLE;
-  VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
+  VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE, vertex_layout_ = VK_NULL_HANDLE;
   VkPipelineLayout layout_ = VK_NULL_HANDLE;
   unsigned coarse_ = 0;                          // for the shader being looked up: Translator::coarse
   bool assume_ = false, limits_offset_ = false, plain_lines_ = false;
@@ -1088,7 +1106,7 @@ private:
       for (auto& [id, p] : pipelines_) vkDestroyPipeline(device_, p, nullptr);
       for (auto& [id, s] : samplers_) vkDestroySampler(device_, s, nullptr);
       for (auto* b : {&ring_, &back_}) { vkDestroyBuffer(device_, b->buffer, nullptr); vkFreeMemory(device_, b->memory, nullptr); }
-      vkDestroyPipelineLayout(device_, layout_, nullptr); vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr);
+      vkDestroyPipelineLayout(device_, layout_, nullptr); vkDestroyDescriptorSetLayout(device_, set_layout_, nullptr); vkDestroyDescriptorSetLayout(device_, vertex_layout_, nullptr);
       for (auto& b : batches_) { vkDestroyDescriptorPool(device_, b.descriptors, nullptr); vkDestroyFence(device_, b.fence, nullptr); vkDestroyCommandPool(device_, b.commands, nullptr); }
       for (auto& b : batches_) vkDestroySemaphore(device_, b.arrived, nullptr);
       for (auto s : shown_) vkDestroySemaphore(device_, s, nullptr);
@@ -1742,18 +1760,15 @@ private:
     return i;
   }
 
-  bool texture(const DrawPacket& packet, unsigned slot, const latte::Translation& code, const CardDraw& to, VkDescriptorImageInfo& out, Image*& drawn) {
-    const unsigned sampler = code.samplers[slot];
-    const bool compared = code.compared[slot];
+  bool texture(const DrawPacket& packet, unsigned stage, const latte::Translation::Use& use, const CardDraw& to, VkDescriptorImageInfo& out, Image*& drawn) {
+    const bool compared = use.compared;
     latte::Sampler s;
     s.later = true;                                                    // the bytes only when they are needed
-    const auto& words = packet.bindings.stages[1].textures[slot];
-    if (!s.prepare(packet.bindings.stages[1], slot, sampler, *to.textures, to.memory)) return fail(s.fault);
+    const auto& words = packet.bindings.stages[stage].textures[use.image];
+    if (!s.prepare(packet.bindings.stages[stage], use.image, use.sampler, *to.textures, to.memory)) return fail(s.fault);
+    if (s.needs_screen(use.screen)) return fail("a level from the screen in a vertex program");
     if (const char* why = beyond(s)) return fail(why);
-    if (code.four[slot] && s.exchanged()) {                            // FETCH4 takes the channels as they are stored
-      if (code.other[slot]) return fail("four texels of a texture with other channels first");
-      s.channels_ = {0, 1, 2, 3}; approximate = true;
-    }
+    if (use.four && s.exchanged()) { s.channels_ = {0, 1, 2, 3}; approximate = true; }      // FETCH4 takes the channels as they are stored
     const auto& top = s.levels_[0];
     // What the picture on the card has to be. Formats it does not have become wider ones.
     VkFormat format = format_of(s.format_);
@@ -2066,7 +2081,7 @@ private:
       const uint32_t input = word(p + 0x14 + i * 4);
       if (input & ~0x1FFFu) return fail("unsupported interpolation mode");
       to.how[i] = input >> 10 & 1 ? 1 : input >> 12 & 1 ? 2 : 0;
-      if (to.how[i] == 1 && !Primitives::flat(packet.draw.shape)) return fail("flat color in fans or quads");
+      if (to.how[i] == 1 && !Primitives::flat(packet.draw.shape)) return fail("flat color of four corners or more");
       bool matched = false;
       for (unsigned j = 0; j < std::min(16u, outputs * 4) && !matched; ++j)
         if ((input & 255) == (word(v + 0x10 + (j / 4) * 4) >> ((j & 3) * 8) & 255)) { to.parameter[i] = uint8_t(j); matched = true; }
@@ -2081,17 +2096,21 @@ private:
     if (!bytes) { fail("unmapped shader program"); return nullptr; }
     uint64_t key = mix(mix(4 + stage, bytes, program.bytes), &inputs, sizeof inputs);
     const bool half = packet.bindings.clip >> 19 & 1;
+    if (const auto* d = ppc::span(packet.bindings.stages[stage].descriptor, 4, false)) key = mix(key, d, 4);      // how many registers it has
     if (strides) key = mix(key, strides->data(), sizeof *strides);
-    if (stage) {
-      uint64_t kinds = 5;                                              // the instructions depend on the kind of a texture and on its filter
-      const auto& s = packet.draw.shaders[1];
+    uint64_t kinds = 5;                                                // the instructions depend on the kind of a texture and on its filter
+    {
+      const auto& s = packet.draw.shaders[stage];
+      const auto& bound = packet.bindings.stages[stage];
       for (uint32_t i = 0; i < s.sampler_count && i < DrawPacket::sampler_slots; ++i)
         if (const auto* p = ppc::span(s.samplers + i * 12 + 8, 4, false)) if (const uint32_t slot = word(p); slot < DrawPacket::sampler_slots) {
-          const auto& t = packet.bindings.stages[1].textures[slot];
+          const auto& t = bound.textures[slot];
           kinds = kinds * 0x9E3779B97F4A7C15ull + (t[0] & 7);
-          if (latte::Sampler::kind_of(t) == latte::Sampler::VOLUME) for (unsigned f = 0; f < DrawPacket::sampler_slots; ++f) kinds = kinds * 3 + latte::Sampler::one_slice(packet.bindings.stages[1].samplers[f]);
+          if (latte::Sampler::kind_of(t) == latte::Sampler::VOLUME) for (unsigned f = 0; f < DrawPacket::sampler_slots; ++f) kinds = kinds * 3 + latte::Sampler::one_slice(bound.samplers[f]);
           if (latte::Sampler::kind_of(t) == latte::Sampler::STACK) kinds = kinds * 3 + (!(t[5] >> 4 & 0x1FFF) && (t[5] >> 17 & 0x1FFF) == (t[1] >> 13 & 0x1FFF));
         }
+    }
+    if (stage) {
       const char* why;
       const uint32_t more[] = {wanted, alpha, uint32_t(kinds), uint32_t(kinds >> 32), latte::sets_depth(packet, why), why != nullptr, coarse_};
       key = mix(key, more, sizeof more);
@@ -2100,7 +2119,7 @@ private:
       const auto* d = ppc::span(packet.bindings.stages[0].descriptor, 0x134, false);
       if (!d) { fail("unmapped vertex shader descriptor"); return nullptr; }
       const uint8_t how[] = {half, uint8_t(packet.draw.unbound && assume_), uint8_t(packet.draw.shape == POINTS)};
-      key = mix(mix(mix(key, d + 0x40, 0x84), d + 0x38, 4), how, sizeof how);
+      key = mix(mix(mix(mix(key, &kinds, sizeof kinds), d + 0x40, 0x84), d + 0x38, 4), how, sizeof how);
       for (const auto& a : packet.draw.inputs) if (a.bytes) { key = mix(key, &a, sizeof a); key = mix(key, &packet.bindings.buffers[a.slot].stride, 4); }
     }
     auto& s = shaders_[key];
@@ -2239,16 +2258,17 @@ private:
     if (made) { out = VK_NULL_HANDLE; fail("the graphics driver refused a pipeline"); }
     return out;
   }
-  bool describe(const Shader* pixel, const std::array<VkDescriptorImageInfo, DrawPacket::sampler_slots>& views, VkDescriptorSet& set) {
+  // The large buffer, except for the set of a vertex program's textures, and so many textures
+  bool describe(const VkDescriptorSetLayout& how, unsigned textures, const VkDescriptorImageInfo* views, VkDescriptorSet& set) {
     VkDescriptorSetAllocateInfo a{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    a.descriptorPool = batches_[now_].descriptors; a.descriptorSetCount = 1; a.pSetLayouts = &set_layout_;
+    a.descriptorPool = batches_[now_].descriptors; a.descriptorSetCount = 1; a.pSetLayouts = &how;
     if (vkAllocateDescriptorSets(device_, &a, &set)) return fail("too many draws in one go");
     ++sets_used_;
     const VkDescriptorBufferInfo ring{ring_.buffer, 0, ring_size_};
-    std::array<VkWriteDescriptorSet, 1 + DrawPacket::sampler_slots> w;
+    std::array<VkWriteDescriptorSet, 1 + latte::Translation::most_uses> w;
     uint32_t n = 0;
-    w[n] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &ring, nullptr}; ++n;
-    for (unsigned i = 0; pixel && i < DrawPacket::sampler_slots; ++i) if (pixel->from.textures[i]) { w[n] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, i + 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &views[i], nullptr, nullptr}; ++n; }
+    if (how == set_layout_) w[n++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, nullptr, &ring, nullptr};
+    for (unsigned i = 0; i < textures; ++i) w[n++] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, i + 1, 0, 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &views[i], nullptr, nullptr};
     vkUpdateDescriptorSets(device_, n, w.data(), 0, nullptr);
     return true;
   }
@@ -2430,17 +2450,20 @@ private:
     return true;
   }
   // Points and lines have a width instead of sides.
-  bool wide_enough(const DrawPacket& packet, unsigned corners) {
-    size_ = 1; by_pixel_ = false;
+  // Rectangles by three corners go the processor's way too, since the card has none. So does what a card has no offset for.
+  bool wide_enough(const DrawPacket& packet, unsigned corners, const DepthSurface* depth) {
+    size_ = 1;
+    float height = 1;
+    by_pixel_ = Primitives::upright(packet.draw.shape) && ((moves(packet.bindings) && depth) || corners == 3);
     if (corners == 3) return true;
-    if (const char* why = thickness(packet, corners, size_)) return fail(why);
-    if (corners == 1) return size_ == 1 || (thick_[0] && size_ >= limits_.pointSizeRange[0] && size_ <= limits_.pointSizeRange[1]) || fail("points of this size on this graphics card");
+    if (const char* why = thickness(packet, corners, size_, height)) return fail(why);
+    if (corners == 1) { by_pixel_ |= size_ != height || (size_ != 1 && !(thick_[0] && size_ >= limits_.pointSizeRange[0] && size_ <= limits_.pointSizeRange[1])); return true; }
     int mode;
     if (!line_mode(size_, mode)) return false;
     if (mode == REFUSED) return fail("lines on this graphics card differ from the console's");
     // Vulkan has no alpha to mask for Bresenham lines, and its near and far limits are only switched off together.
     const auto& b = packet.bindings;
-    by_pixel_ = mode < 0 || (mode && b.alpha_to_mask) || (b.clip >> 26 & 1) != (b.clip >> 27 & 1);
+    by_pixel_ |= mode < 0 || (mode && b.alpha_to_mask) || (b.clip >> 26 & 1) != (b.clip >> 27 & 1);
     return true;
   }
   // Depth moved a little, so that marks on a wall are not hidden by it. The chip has numbers for each side of a triangle,

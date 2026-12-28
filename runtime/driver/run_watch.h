@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 #ifdef _WIN32
 extern "C" __declspec(dllimport) int __stdcall K32GetProcessMemoryInfo(void*, void*, unsigned long);
@@ -41,7 +42,7 @@ public:
     const auto now = std::chrono::steady_clock::now();
     const auto spent = card ? card->spent() : gfx::Card::Spent{};
     const Machine machine = Machine::now();
-    if (last_ != std::chrono::steady_clock::time_point{}) {
+    if (last_ != std::chrono::steady_clock::time_point{} && timed(frame)) {
       auto& b = blocks_[frame / block];
       const double ms = std::chrono::duration<double, std::milli>(now - last_).count(), waits = (spent.waited + spent.back - spent_.waited - spent_.back) * 1e3,
                    drawing = (cost.drawing - cost_.drawing) * 1e3, writing = (cost.writing - cost_.writing) * 1e3;
@@ -73,10 +74,15 @@ public:
   void after(uint64_t frame, const gfx::DrawBridge& bridge, gfx::Card* card) { after(frame, bridge, card, Cost()); }
   // Frames in which nothing was drawn on purpose do not count as slow or fast.
   void skipped() { last_ = {}; gaps_ = true; }
+  // Only these frames count for the times, and with some of these report() writes them although others were left out. Each window
+  // must come after drawn frames of its own: the first one after a gap has no time.
+  void only(uint64_t first, uint64_t last) { only_.push_back({first, last}); }
+  // Saving a picture waited for the card. That is part of the time to write it and not of the next frame.
+  void waited_for_a_picture(const gfx::Card* card) { if (card) spent_ = card->spent(); }
   // At the end, once. times: a file for the milliseconds of each frame, without the time to save pictures. Not when frames were
-  // left out on purpose: then the ones that were drawn say nothing about speed.
+  // left out on purpose: then the ones that were drawn say nothing about speed, except whole stretches of them. See only().
   void report(gfx::Card* card, const char* path, const char* times = nullptr) {
-    if (FILE* f = times && !gaps_ ? std::fopen(times, "wb") : nullptr) {
+    if (FILE* f = times && (!gaps_ || !only_.empty()) ? std::fopen(times, "wb") : nullptr) {
       std::fputs("frame ms game drawing waiting\n", f);
       for (size_t i = 0; i < of_.size(); ++i)
         std::fprintf(f, "%llu %.3f %.3f %.3f %.3f\n", (unsigned long long)of_[i], std::max(0., double(whole_[i]) - writing_[i]), game_[i], drawing_[i], waiting_[i]);
@@ -177,6 +183,8 @@ private:
   std::vector<uint64_t> of_;                             // the frame that each of these belongs to
   std::vector<float> writing_;
   bool gaps_ = false;
+  std::vector<std::pair<uint64_t, uint64_t>> only_;
+  bool timed(uint64_t frame) const { return only_.empty() || std::any_of(only_.begin(), only_.end(), [&](const auto& w) { return frame >= w.first && frame <= w.second; }); }
   std::chrono::steady_clock::time_point last_{};
   Cost cost_;
   gfx::Card::Spent spent_;

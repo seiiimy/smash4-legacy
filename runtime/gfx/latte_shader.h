@@ -9,6 +9,7 @@
 #include "vertex_format.h"
 #include <cmath>
 #include <cstdio>
+#include <deque>
 #include <limits>
 #include <optional>
 
@@ -119,6 +120,8 @@ private:
   std::array<int, 4> address_{};                 // set by MOVA, for relative operands
   unsigned address_set_ = 0;
   std::array<Sampler, DrawPacket::sampler_slots> samplers_;
+  std::deque<Sampler> more_;                     // textures read through a second sampler: see texture_of
+  std::deque<unsigned> images_;                  // and which ones those are
   std::array<Vec, 2> slopes_{};                  // given by the program, across and down
   std::vector<uint8_t> scratch_;
   Vec& reg(unsigned i) {
@@ -459,9 +462,10 @@ private:
   // Vertex fetches in the program itself read uniform blocks with an index from a register: matrix palettes, mostly.
   bool fetch_block(Pair clause) {
     if (!program_.contains(clause)) return fail("truncated vertex fetch clause");
-    for (unsigned i = 0; i < clause.units(); i += 2) {
-      const auto op = program_.read(clause.a + i);
-      const auto last = program_.read(clause.a + i + 1).a;
+    for (unsigned i = 0; i < clause.units(); i += 2) if (!fetch_one(program_.read(clause.a + i), program_.read(clause.a + i + 1).a)) return false;
+    return true;
+  }
+  bool fetch_one(Pair op, uint32_t last) {
       const unsigned block = (op.a >> 8 & 255) - 0x80;
       if ((op.a & 31) || (op.a >> 5 & 3) != 2 || (op.a >> 23 & 1) || (op.b & 0x80) || !(op.b >> 21 & 1) || block >= DrawPacket::slots || last & 0x130000)
         return fail("unsupported vertex fetch in a shader");
@@ -478,7 +482,6 @@ private:
         dst[k] = select(raw, component);
         if (absent(dst[k])) return fail("vertex fetch outside its uniform block");
       }
-    }
     return true;
   }
   // MEM_STREAM0 to 3: registers, or some of their components, to fixed places in the vertex's part of a buffer.
@@ -497,14 +500,24 @@ private:
     }
     return true;
   }
+  // A texture through the sampler this instruction names. A program can read one texture through two of them, as soft
+  // shadows do: with a comparison and without. Texels by number and sizes take whichever is there.
+  Sampler& texture_of(const TextureOp& op) {
+    auto& first = samplers_[op.image];
+    if (!first.ready() || first.sampler() == op.sampler || op.opcode == TextureOp::LOAD || op.opcode == TextureOp::SIZE) return first;
+    for (size_t i = 0; i < more_.size(); ++i) if (images_[i] == op.image && (!more_[i].ready() || more_[i].sampler() == op.sampler)) return more_[i];
+    images_.push_back(op.image);
+    return more_.emplace_back();
+  }
   bool texture(Pair clause) {
-    // Vertex programs can issue indexed uniform fetches in a TEX clause.
-    // fetch_block checks each instruction before using it.
-    if (!stage_) return fetch_block(clause);
-    if (!allow_sampling) return fail("sampling disabled in isolated fragment probe");
-    if (stage_ != 1 || !program_.contains(clause)) return fail("unsupported or truncated texture clause");
+    if (stage_ > 1 || !program_.contains(clause)) return fail("unsupported or truncated texture clause");
     for (unsigned i = 0; i < clause.units(); i += 2) {
-      const TextureOp op(program_.read(clause.a + i), program_.read(clause.a + i + 1).a);
+      const auto head = program_.read(clause.a + i);
+      const uint32_t last = program_.read(clause.a + i + 1).a;
+      // Vertex programs can issue indexed uniform fetches in a TEX clause.
+      if (!stage_ && (head.a & 31) < 2) { if (!fetch_one(head, last)) return false; continue; }
+      if (!allow_sampling) return fail("sampling disabled in isolated fragment probe");
+      const TextureOp op(head, last);
       if (op.fault) return fail(op.fault);
       const auto& src = reg(op.from);
       auto give = [&](const Vec& v) { auto& dst = reg(op.to); for (unsigned k = 0; k < 4; ++k) if (const unsigned part = op.order >> (3 * k) & 7; part != 7) dst[k] = select(v, part); };
@@ -513,6 +526,7 @@ private:
         continue;
       }
       if (op.opcode == TextureOp::SLOPES_ACROSS || op.opcode == TextureOp::SLOPES_DOWN) {
+        if (!stage_) return fail("slopes on the screen in a vertex program");
         const unsigned n = coordinates.asks;
         if (n == coordinates.asked.size()) return fail("too many slopes");
         Vec here, slope{};
@@ -525,8 +539,8 @@ private:
         continue;
       }
       if (op.image >= samplers_.size()) return fail("texture number");
-      auto& texture = samplers_[op.image];
-      if (!texture.prepare(resources_, op.image, op.sampler, render_targets, memory)) return fail(texture.fault);
+      auto& texture = texture_of(op);
+      if (!texture.ready() && !texture.prepare(resources_, op.image, op.sampler, render_targets, memory)) return fail(texture.fault);
       if (const char* why = op.against(texture.kind(), texture.line())) return fail(why);
       if (op.opcode == TextureOp::LOAD || op.opcode == TextureOp::SIZE) {
         auto whole = [&](unsigned k) { return std::bit_cast<uint32_t>(select(src, op.part(k))); };
@@ -559,6 +573,8 @@ private:
       else if (how == TextureOp::SLOPES) {
         auto size = [&](const Vec& s) { return std::hypot(s[0] * part_u * float(texture.width()), texture.line() ? 0.f : s[1] * part_v * float(texture.height()), volume ? s[2] * part_w * float(texture.depth()) : 0.f); };
         lod = std::log2(std::max(std::max(size(slopes_[0]), size(slopes_[1])), 1e-8f));
+      } else if (!stage_) {
+        if (how != TextureOp::FIRST && texture.needs_screen(how == TextureOp::ADDED ? INFINITY : op.added)) return fail("a level from the screen in a vertex program");
       } else if (how != TextureOp::FIRST) {
         const unsigned n = coordinates.count;
         if (n < coordinates.at.size()) { coordinates.at[n] = {u, v, volume ? third : 0.f}; ++coordinates.count; }

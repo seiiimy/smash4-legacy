@@ -13,7 +13,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
-from test_card_check import Folder, card_check, evidence, log, screens
+from test_card_check import Folder, card_check, evidence, log, screens, windows_file
 
 LOOK = [int(f) for f in card_check.LOOK_SAMPLES.split(",")]
 AFTER = [f for f in LOOK if f > card_check.REMATCH]
@@ -226,8 +226,42 @@ class Options(unittest.TestCase):
         _, samples, said = self.ask("--rematch-result", "--pictures", "21000,24000")
         self.assertEqual(samples, [2940, 3050, 3160, 10650, 10850, 11100, 11400, 11800, 12600, 12880, 21000, 24000])
 
+    def test_the_light_alone_and_with_the_end(self):
+        short, samples, _ = self.ask("--light-check")
+        both, all_samples, _ = self.ask("--light-check", "--rematch-result")
+        self.assertEqual((short.frames, both.frames), (13764, 25501), "alone it ends after the last window")
+        self.assertEqual(short.windows, ((2673, 3190), (5400, 6000), (13163, 13763)))
+        self.assertEqual(both.windows, short.windows)
+        for args in (short, both):
+            self.assertTrue(args.timed_match and args.rematch and args.gamepad and args.sample_only)
+        self.assertEqual((short.rematch_result, both.rematch_result), (False, True))
+        self.assertTrue(set(END) <= set(all_samples), "nothing of --rematch-result gets lost")
+        def drawn(samples, end):
+            return {f for a, b in short.windows for f in range(a - short.warm_up, b + 1)} | {f - n for f in samples for n in range(3) if f - n < end}
+        self.assertEqual(drawn(samples, 13764), {f for f in drawn(all_samples, 25501) if f < 13764}, "both draw the same frames, so only the clears can tell them apart")
+        self.assertEqual((len(drawn(samples, 13764)), len(drawn(all_samples, 25501))), (1945, 2059))
+        for a, b in short.windows:
+            inside = [f for f in samples if a <= f <= b]
+            self.assertGreaterEqual(len(inside), 10)
+            self.assertLessEqual(max(y - x for x, y in zip(inside, inside[1:])), 70)
+        self.assertEqual(card_check.SECOND_SHOWN - short.warm_up, 12900 + 2613 - 2410, "the warm-up begins on the black screen, like 2613 in the first match")
+        plain, before, _ = self.ask("--rematch-result")
+        self.assertEqual((plain.windows, before), ((), END), "without it nothing changes")
+
+    def test_windows_on_any_route(self):
+        args, samples, _ = self.ask("--draw-from-to", "2673-3190,3440-3500")
+        self.assertEqual((args.windows, args.frames, args.sample_only, samples), (((2673, 3190), (3440, 3500)), 3530, False, [2760, 2940, 3050, 3160]), "pictures outside are not taken")
+        args, samples, _ = self.ask("--draw-from-to", "2673-3190", "--sample-only")
+        self.assertEqual(",".join(map(str, samples)), card_check.SHOWN)
+        args, samples, _ = self.ask("--timed-match", "--rematch", "--draw-from-to", "2673-3190", "--warm-up", "90")
+        self.assertTrue(args.sample_only and args.warm_up == 90 and 12600 in samples, "the screens are known by pictures outside")
+        args, samples, _ = self.ask("--rematch-result", "--draw-from-to", "2673-3190")
+        self.assertEqual((args.frames, samples), (25501, END))
+
     def test_what_does_not_go_together(self):
-        for given in (["--rematch"], ["--rematch-look", "--timed-match"], ["--rematch-look", "--script", "x"], ["--rematch-look", "--fixture"],
+        for given in (["--light-check", "--timed-match"], ["--light-check", "--draw-from-to", "5-9"], ["--light-check", "--script", "x"], ["--light-check", "--rematch-look"], ["--light-check", "--fixture"],
+                      ["--light-check", "--frames", "13763"], ["--draw-from-to", "9-5"], ["--draw-from-to", "5-9,9-12"], ["--draw-from-to", "20-30,5-9"], ["--draw-from-to", "3000-3530"], ["--draw-from-to", "5-9"],
+                      ["--warm-up", "50"], ["--same-light-as", "x"], ["--clear-signed-scene", "--no-scene-clears"], ["--rematch"], ["--rematch-look", "--timed-match"], ["--rematch-look", "--script", "x"], ["--rematch-look", "--fixture"],
                       ["--rematch-look", "--rematch-short-untried"], ["--rematch-result", "--rematch-look"], ["--rematch-result", "--script", "x"],
                       ["--rematch-result", "--rematch-short-untried"], ["--rematch-result", "--fixture"], ["--rematch-result", "--rematch"]):
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -484,12 +518,18 @@ class Verdict(RepeatedPictures):
         for name in ("complete/build/game/build.ninja", "complete/generated/image.bin", "x.wua"):
             self.file("private/" + name, "")
 
-        def play(command, cwd, stdout, **_):
+        def play(command, cwd, stdout, **given_to_it):
             value = lambda name: command[command.index(name) + 1]
             frames, samples = int(value("--frames")), [int(f) for f in value("--pictures").split(",")]
             near = {f - n for f in samples for n in range(3)}
             (cwd / "frames.txt").write_text(log(frames))
             (cwd / "screens.txt").write_text(screens(frames, keep=near.__contains__ if "--sample-only" in command else lambda f: True))
+            self.command, self.environment = command, given_to_it.get("env")
+            if "--draw-from-to" in command:                                      # like the real one: windows, their warm-up, and what it says of both
+                windows, on = [tuple(map(int, w.split("-"))) for w in value("--draw-from-to").split(",")], self.environment.get("S4_SCENE_CLEARS") != "0"
+                (cwd / "screens.txt").write_text(screens(frames, keep=(near | {f for a, b in windows for f in range(a - 60, b + 1)}).__contains__))
+                (cwd / "windows.txt").write_text(windows_file(windows, [b - a for a, b in windows] if on else [0] * len(windows), on=int(on)))
+                (cwd / "times.txt").write_text(evidence.TIMES + "\n" + "".join(f"{f} {9 if a < 13000 else 21}.000 5.000 3.000 1.000\n" for a, b in windows for f in range(a, b + 1)))
             for f in samples:
                 for screen in ("tv", "gamepad"):
                     paint(cwd / f"pictures/{f}-{screen}.bmp", *(shown if f > 12900 or whole else known)(f))
@@ -500,6 +540,40 @@ class Verdict(RepeatedPictures):
         with contextlib.redirect_stdout(io.StringIO()) as said, mock.patch.object(sys, "argv", argv), mock.patch.object(card_check.Path, "cwd", return_value=self.at), \
                 mock.patch.object(card_check, "build", return_value=self.at / "headless"), mock.patch.object(card_check.subprocess, "run", side_effect=play):
             return card_check.main(), said.getvalue()
+
+    def runs(self):
+        return {p.name for p in (self.at / "private").glob("card-check-*")}
+
+    def test_one_run_with_the_clears_and_a_short_one_without(self):
+        code, said = self.run_it(ending(back), "--light-check", "--rematch-result", whole=True)
+        self.assertEqual(code, 0, said)
+        for words in ("REMATCH hint: a match like the first one", "REMATCH END hint: the second match ended", "DIAGNOSTIC ONLY", "2059 frames in all",
+                      "SPEED NOT OPTIMIZED game, so its own part is far too slow, window, frames 2673-3190: p50 9.00", "window, frames 13163-13763: p50 21.00", "601 of 601 above 16.67 ms (100.0%), at most 601 in a row",
+                      "WINDOW PLAYING 2940-3189, tv: 250 frames", "WINDOW PLAYING 5400-6000, tv: 601 frames", "WINDOW PLAYING 13430-13763, tv: 334 frames", "switched on"):
+            self.assertIn(words, said)
+        self.assertEqual(self.command[self.command.index("--frames") + 1], "25501")
+        self.assertNotIn("LIGHT ", said)
+        first, = self.runs()
+        whole = (self.at / "private" / first / "extended.txt").read_text()
+        without = "--light-check", "--no-scene-clears", "--same-light-as", str(self.at / "private" / first)
+        code, said = self.run_it(known, *without, change=lambda run: self.assertEqual((run / "extended.txt").read_text(), whole, "the same inputs"))
+        self.assertEqual(code, 1, "the second match never starts in that one: " + said)
+        self.assertIn("REMATCH hint: still on the selection", said)
+        self.assertIn("LIGHT hint: ", said)
+        code, said = self.run_it(ending(back), *without, whole=True)
+        self.assertEqual(code, 0, said)
+        for words in ("LIGHT scene clears: 1717 in the run with them, 0 in the one without", "LIGHT hint: the light stays right without the clears, in every sample of 2673-3190, 5400-6000, 13163-13763",
+                      "frames 0 to 13763, 13764 of 25501 here and 13764 in the reference", "1945 frames in all", "switched off", "DIAGNOSTIC ONLY"):
+            self.assertIn(words, said)
+        self.assertEqual((self.command[self.command.index("--frames") + 1], self.environment["S4_SCENE_CLEARS"]), ("13764", "0"))
+        self.assertNotIn("REMATCH END", said)
+        washed = lambda f: ((255, 255, 255), []) if 5700 < f <= 6000 else ending(back)(f)
+        code, said = self.run_it(washed, *without, whole=True)
+        self.assertEqual(code, 1, said)
+        self.assertIn("First failure: frame 5740: the light goes white from frame 5740 without the clears", said)
+        code, said = self.run_it(ending(back), "--light-check", "--same-light-as", str(self.at / "private" / first), whole=True)
+        self.assertIn("LIGHT not judged: the run that should have no clears had them on", said)
+        self.assertEqual(code, 1, said)
 
     def test_a_good_look_is_only_a_diagnostic(self):
         code, said = self.run_it(lambda f: black(f) if f < 13200 else match(f), "--rematch-look")
