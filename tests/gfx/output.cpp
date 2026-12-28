@@ -336,6 +336,43 @@ void written_every_frame() {
   if (card) check(card->report().find(", 0.00 textures sent into an old one") == std::string::npos, "old textures are used again");
   card = other;
 }
+// The renderer trusts the marks of the game's stores (gfx::GuestWrites) instead of reading textures in every frame. So a
+// change has to be seen in the next draw without a word from the game, also after a save took the marks away.
+void marks() {
+  constexpr uint32_t PAPER = 0x190A0000, PAGE = 0x190B0;
+  auto green = [](Stage& s) { unsigned n = 0; if (const auto* p = s.screen()) for (const auto x : *p) n += same(x, ppc::swapped(G)); return n; };
+  { Stage s;
+    for (uint32_t i = 0; i < 64; ++i) wr32(PAPER + i * 4, ppc::swapped(R));
+    sampling(PAPER, 0x1A, 2); textured_full(s); s.expect(R, R, "a texture before anything is written");
+    for (const uint32_t at : {0u, 5u, 18u, 40u, 63u}) {
+      textured_full(s);                                                // used in this frame already
+      wr32(PAPER + at * 4, ppc::swapped(G)); textured_full(s);
+      check(green(s) == 1, "a texel written between two draws of a frame without a word");
+      wr32(PAPER + at * 4, ppc::swapped(R)); textured_full(s); check(!green(s), "and written back");
+    }
+    state::save(1);
+    const auto moment = s.bridge.moment(); state::save(1);
+    wr32(PAPER + 20, ppc::swapped(G)); textured_full(s); check(green(s) == 1, "a texel written after a save");
+    check(state::load(1), "back to the save"); s.bridge.back_to(moment);
+    textured_full(s); check(!green(s), "memory that went back between two draws"); }
+  gfx::GuestPages pages;                                               // the same for the pages under surfaces
+  auto now = [&] { return pages.of(PAGE); };
+  auto fresh = [&] { pages.next_frame(); return now(); };
+  const uint32_t at = (PAGE << 12) + 0xF04;                            // in the last sixteenth
+  uint32_t value = 1;
+  uint64_t old = fresh();
+  auto changed = [&](const char* what) { const uint64_t sum = now(); check(sum != old, what); old = sum; };
+  wr32(at, value++); changed("a page written without a word, in the same frame");
+  wr32(at, value++); state::save(2); pages.touched(at, 4); changed("a write that a save hid, when the game tells");
+  wr32(at, value++); pages.touched(at, 4); state::save(2); changed("a write that the game told before the save");
+  wr32(at, value++); gfx::guest_writes.before_save(); state::save(2); changed("a write right before a save that was announced");
+  wr32(at, value++); state::save(2);
+  bool seen = false;
+  for (unsigned i = 0; i < 16; ++i) seen |= fresh() != old;
+  check(seen, "a write that a save hid is found within sixteen frames"); old = now();
+  check(fresh() == old && !pages.unmarked, "and nothing changed without a mark");
+  state::forget();
+}
 void reuse() {
   { Stage s; s.left(RED);                                            // draw into the first, then use it as a texture
     call("GX2Invalidate", {0x12, IMAGE, 256});                       // color and texture caches, not the CPU
@@ -3002,7 +3039,7 @@ int main(int argc, char** argv) {
   for (const auto& [name, run] : std::initializer_list<std::pair<const char*, void (*)()>>{
            {"depth", depth}, {"stencil", stencil}, {"blending", blending}, {"sides", sides}, {"limits", limits},
            {"conditional signs", conditional_signs}, {"extended inputs", extended_inputs}, {"scene history", scene_history},
-           {"reuse", reuse}, {"without a clear", without_clear}, {"formats", formats}, {"signs", signs}, {"coarse alpha", coarse_alpha}, {"small formats", small_formats}, {"cubes", cubes}, {"texture instructions", texture_instructions}, {"several targets", several_targets}, {"missing vertices", missing_vertices}, {"depth offset", depth_offset}, {"own depth", own_depth}, {"depth from memory", depth_from_memory}, {"shapes", shapes}, {"random lines", random_lines}, {"line modes", line_modes}, {"missing buffers", missing_buffers}, {"pieces", pieces}, {"slices", slices}, {"random textures", random_textures}, {"four texels", four_texels}, {"several samplers", several_samplers}, {"vertex textures", vertex_textures}, {"tables in registers", tables_in_registers}, {"random uses", random_uses}, {"three corners", three_corners}, {"depth slices", depth_slices},
+           {"reuse", reuse}, {"marks", marks}, {"without a clear", without_clear}, {"formats", formats}, {"signs", signs}, {"coarse alpha", coarse_alpha}, {"small formats", small_formats}, {"cubes", cubes}, {"texture instructions", texture_instructions}, {"several targets", several_targets}, {"missing vertices", missing_vertices}, {"depth offset", depth_offset}, {"own depth", own_depth}, {"depth from memory", depth_from_memory}, {"shapes", shapes}, {"random lines", random_lines}, {"line modes", line_modes}, {"missing buffers", missing_buffers}, {"pieces", pieces}, {"slices", slices}, {"random textures", random_textures}, {"four texels", four_texels}, {"several samplers", several_samplers}, {"vertex textures", vertex_textures}, {"tables in registers", tables_in_registers}, {"random uses", random_uses}, {"three corners", three_corners}, {"depth slices", depth_slices},
            {"mipmaps", mipmaps}, {"streams", streams}, {"chip memory", chip_memory}, {"shared memory", shared_memory}, {"whole surfaces", whole_surfaces}, {"memory in other forms", memory_in_other_forms}, {"memory as textures", memory_as_textures}, {"keep going", keep_going}, {"picture files", picture_files}, {"compiled programs", compiled_programs}, {"in a window", in_a_window}, {"a long match", a_long_match}, {"accounts", accounts}, {"presentation", presentation}, {"going back", going_back}, {"ten bits", ten_bits}, {"starting state", starting_state}, {"contexts", contexts}, {"one texel", one_texel}, {"index lists", index_lists}, {"written every frame", written_every_frame}, {"lines and textures", lines_with_textures}}) {
     const unsigned before = failures;
     run();

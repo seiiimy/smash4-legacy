@@ -96,6 +96,10 @@ gfx::sink = submit;                                    // the one that is shown
 driver::step(...);
 ```
 
+- Call `moment` right before `driver::capture()`, with nothing of the game in between, and
+  once for each capture, as `host/graphics_restore.h` does. A capture takes away the marks of the pages that the game
+  wrote, and `moment` notes them first. Without it the pictures are the same, but textures
+  are read in part again in every frame.
 - `follow` keeps what the commands set, reads what they say about memory and
   bends the characters. It draws nothing else. Leaving those commands out gives
   wrong pictures: the test does that too, and sees them.

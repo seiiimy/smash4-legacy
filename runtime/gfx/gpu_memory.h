@@ -18,6 +18,7 @@
 #include <atomic>
 #include <bitset>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -26,47 +27,155 @@
 #include <vector>
 
 namespace gfx {
+// When something was last written on each page, as a number that only grows. Asking about many pages costs little.
+class PageStamps {
+public:
+  explicit PageStamps(uint32_t pages) : pages_(static_cast<uint64_t*>(std::calloc(pages, 8))), groups_(pages / 64 + 1) { if (!pages_) std::abort(); }
+  uint64_t now() const { return now_; }
+  void put(uint32_t first, uint32_t last) { ++now_; for (uint32_t p = first; p <= last; ++p) one(p); }
+  uint64_t at(uint32_t p) const { return pages_.get()[p]; }
+  void begin() { ++now_; }
+  void one(uint32_t p) { pages_.get()[p] = groups_[p / 64] = now_; }
+  bool since(uint32_t first, uint32_t last, uint64_t when) const {
+    for (uint32_t g = first / 64; g <= last / 64; ++g) if (groups_[g] > when)
+      for (uint32_t p = std::max(first, g * 64), end = std::min(last, g * 64 + 63); p <= end; ++p) if (pages_.get()[p] > when) return true;
+    return false;
+  }
+
+private:
+  struct Free { void operator()(uint64_t* p) const { std::free(p); } };
+  std::unique_ptr<uint64_t, Free> pages_;        // from calloc: what nobody touches takes no memory
+  std::vector<uint64_t> groups_;                 // the newest of 64 pages
+  uint64_t now_ = 0;
+};
+
+// Where the game wrote, without reading its memory. Every store of the game marks its page (ppc::g_dirty), whatever the game
+// tells the chip, and going back in time already relies on that. A mark we have seen gets another value, which is not zero
+// either: a save still finds the page, and the next store there puts its own value back.
+// A save or going back takes all marks away, and nobody can say any more what was written just before. The page at address 0,
+// where no game writes, carries a mark of ours. When that is gone, `saves` grows, and everybody who relied on marks has to
+// look at bytes again, unless we were asked right before the save (`before_save`).
+class GuestWrites {
+public:
+  static constexpr uint8_t SEEN = 4;             // state/save.cpp has its own meaning for 1 and 2
+  uint64_t now() const { return stamps_.now(); }
+  uint64_t saves() {
+    if (ppc::g_dirty[0] != SEEN) { if (!ready_) ++saves_; ppc::g_dirty[0] = SEEN; }
+    ready_ = false;
+    return saves_;
+  }
+  void forget() { ++saves_; ready_ = false; ppc::g_dirty[0] = SEEN; }
+  // The guest stands still, and the next thing that happens is a save.
+  void before_save() { saves(); take(0, ppc::PAGE_COUNT - 1); ready_ = true; }
+  // Whether the game wrote on a page of this range after `when`, a number from `now`. After this call, `now` is a number for
+  // which the answer is no.
+  bool since(uint32_t at, uint32_t count, uint64_t when) {
+    const auto* p = count ? ppc::span(at, count, false) : nullptr;
+    if (!p) return true;
+    const uint32_t first = uint32_t((p - ppc::g_memory) >> ppc::PAGE_SHIFT), last = uint32_t((p - ppc::g_memory + count - 1) >> ppc::PAGE_SHIFT);
+    take(first, last);
+    return stamps_.since(first, last, when);
+  }
+  // The same for one page, by its number
+  bool page_since(uint32_t page, uint64_t when) {
+    if (page >= ppc::RAM_SIZE >> ppc::PAGE_SHIFT) return since(page << 12, 4096, when);
+    if (ppc::g_dirty[page] & 3) take(page, page);
+    return stamps_.at(page) > when;
+  }
+
+private:
+  void take(uint32_t first, uint32_t last) {
+    uint8_t* const marks = ppc::g_dirty;
+    for (uint32_t from = first; from <= last; from += 4096) {
+      const uint32_t end = std::min(last, from + 4095);
+      uint8_t any = 0;
+      for (uint32_t p = from; p <= end; ++p) any |= marks[p];
+      if (!(any & 3)) continue;
+      stamps_.begin();
+      for (uint32_t p = from; p <= end; ++p) if (marks[p] & 3) { marks[p] = SEEN; stamps_.one(p); }
+    }
+  }
+  PageStamps stamps_{ppc::PAGE_COUNT};
+  uint64_t saves_ = 1;
+  bool ready_ = false;
+};
+inline GuestWrites guest_writes;                 // one for the program, like the memory and its marks
+
+// Whoever remembers a sum of bytes: which sixteenths of them still have to be compared before marks alone are enough. When
+// they are, one sixteenth is looked at every sixteenth time all the same, in case something ever writes without a mark.
+struct Trust {
+  uint64_t when = 0, saves = 0;                  // GuestWrites::now and saves at the last look
+  uint16_t open = 0xFFFF;
+  bool lost = true;                              // marks were, since the last look at all of it
+  void looked() { when = guest_writes.now(); saves = guest_writes.saves(); open = 0; lost = false; }
+  void check() { if (const uint64_t s = guest_writes.saves(); saves != s) { saves = s; open = 0xFFFF; lost = true; } }
+  // The sixteenth to look at in this frame, or 16: none
+  unsigned part(uint64_t frame) const {
+    if (!open) return frame & 15 ? 16 : frame >> 4 & 15;
+    unsigned i = frame & 15;
+    while (!(open >> i & 1)) i = (i + 1) & 15;
+    return i;
+  }
+  void same(unsigned part) { open &= uint16_t(~(1u << part)); lost &= open != 0; }
+};
+
 // Which bytes the game has, as one number for each page. Reading all of them each time would take longer than drawing. A
-// page counts as unchanged until the game says that it wrote there, as it has to for the chip to see it. In case it does
-// not, a sixteenth is looked at in every frame. That only holds for pages somebody asks for all the time: the others are
-// read again, because their memory may have been something else in between.
+// page counts as unchanged while it has no new mark (GuestWrites). When marks were lost, or the game says that it wrote there
+// and no mark does, a sixteenth is looked at in every frame. That only holds for pages somebody asks for all the time: the
+// others are read again, because their memory may have been something else in between.
 class GuestPages {
 public:
   uint64_t looked = 0;                           // bytes read for this
-  uint64_t notes = 0;                            // grows whenever a page may have another sum than before
+  uint64_t unmarked = 0;                         // pages that changed without a mark. There should be none
   uint64_t of(uint32_t page) {
     auto& group = groups_[page >> 8];
     if (!group) group = std::make_unique<Group>();
-    auto& p = (*group)[page & 255];
-    const bool sure = p.sure == round_ && frame_ - p.frame <= 2;
+    auto& p = group->pages[page & 255];
+    const bool written = guest_writes.page_since(page, p.trust.when);
+    p.trust.check();
+    const bool sure = p.sure && !written && (!p.trust.open || frame_ - p.frame <= 2);
     if (sure && p.frame == frame_) return p.sum;
+    const unsigned which = p.trust.part(p.trust.open ? frame_ : frame_ + page);
+    if (sure && which == 16) { p.frame = frame_; return p.sum; }
     const auto* now = ppc::span(page << 12, 4096, false);
     if (!now) return 0;
+    auto& parts = group->parts[page & 255];
     // Somebody who asks for one page nearly always wants the ones after it, and no processor fetches across pages by itself
     if (sure) {
-      const unsigned which = frame_ & 15;
       for (unsigned line = 0; line < 256; line += 64) ask(now, 8 * 4096 + which * 256 + line);
       looked += 256; p.frame = frame_;
-      if (sum(now + which * 256, 256) == p.parts[which]) return p.sum;
+      if (sum(now + which * 256, 256) == parts[which]) { p.trust.same(which); return p.sum; }
+      unmarked += !p.trust.lost;
     }
     looked += 4096;
     for (unsigned line = 0; line < 512; line += 64) ask(now, 4096 + line);
     p.sum = 1;
-    for (unsigned i = 0; i < 16; ++i) p.sum = (p.sum ^ (p.parts[i] = sum(now + i * 256, 256))) * 0x9E3779B97F4A7C15ull, p.sum ^= p.sum >> 29;
+    for (unsigned i = 0; i < 16; ++i) p.sum = (p.sum ^ (parts[i] = sum(now + i * 256, 256))) * 0x9E3779B97F4A7C15ull, p.sum ^= p.sum >> 29;
     p.sum |= 1;                                  // 0: no such page
-    p.sure = round_; p.frame = frame_;
+    p.sure = true; p.frame = frame_; p.trust.looked();
     return p.sum;
   }
+  // The game says that it wrote here. Its marks know better which pages, unless they were lost since the last look.
   void touched(uint32_t at, uint32_t count) {
     if (!count) return;
-    ++notes;
-    if (count >= 1u << 26) { ++round_; return; }
-    const uint32_t last = uint32_t(std::min<uint64_t>(uint64_t(at) + count - 1, 0xFFFFFFFF) >> 12);
-    for (uint32_t page = at >> 12; page <= last; ++page) {
-      if (auto& group = groups_[page >> 8]) (*group)[page & 255].sure = 0; else page |= 255;
+    const uint32_t first = at >> 12, last = uint32_t(std::min<uint64_t>(uint64_t(at) + count - 1, 0xFFFFFFFF) >> 12);
+    told_.put(first, last);
+    for (uint32_t page = first; page <= last; ++page) {
+      auto& group = groups_[page >> 8];
+      if (!group) { page |= 255; continue; }
+      auto& p = group->pages[page & 255];
+      guest_writes.page_since(page, 0);          // takes the mark now: a save may be next
+      p.trust.check();
+      if (p.trust.lost) p.sure = false; else p.trust.open = 0xFFFF;
     }
   }
-  void next_frame() { ++frame_; ++notes; }
+  // Whether nothing of this can have changed since a look in this frame: no mark, and nobody said so
+  struct Look { uint64_t frame = 0, saves = 0, marks = 0, told = 0; };
+  Look look() const { return {frame_, guest_writes.saves(), guest_writes.now(), told_.now()}; }
+  bool quiet(uint32_t at, uint32_t count, const Look& then) const {
+    return then.frame == frame_ && then.saves == guest_writes.saves() && !told_.since(at >> 12, uint32_t((uint64_t(at) + count - 1) >> 12), then.told) && !guest_writes.since(at, count, then.marks);
+  }
+  void next_frame() { ++frame_; }
   static uint64_t sum(const uint8_t* p, uint32_t n) {
     uint64_t h[4] = {n, 2, 3, 4};
     for (; n >= 32; p += 32, n -= 32) for (unsigned k = 0; k < 4; ++k) { uint64_t v; std::memcpy(&v, p + 8 * k, 8); h[k] = (h[k] ^ v) * 0x9E3779B97F4A7C15ull; h[k] ^= h[k] >> 32; }
@@ -77,10 +186,11 @@ public:
 
 private:
   static void ask(const uint8_t* p, size_t further) { __builtin_prefetch((const void*)(uintptr_t(p) + further)); }     // only a hint: it may be no memory at all
-  struct Page { std::array<uint64_t, 16> parts; uint64_t sum = 0, sure = 0, frame = 0; };
-  using Group = std::array<Page, 256>;
+  struct Page { uint64_t sum = 0, frame = 0; Trust trust; bool sure = false; };
+  struct Group { std::array<Page, 256> pages; std::array<std::array<uint64_t, 16>, 256> parts; };
   std::array<std::unique_ptr<Group>, 4096> groups_;
-  uint64_t round_ = 1, frame_ = 1;
+  PageStamps told_{1u << 20};
+  uint64_t frame_ = 1;
 };
 
 class GpuMemory {
@@ -93,6 +203,9 @@ public:
   void* card = nullptr;
   mutable GuestPages guest;
   const uint64_t id = ++ids_;                    // no other memory ever has this number
+  // What the chip itself wrote. Marks of the game know nothing of it.
+  uint64_t writes() const { return chip_.now(); }
+  bool written_since(uint32_t at, uint32_t count, uint64_t when) const { return count && chip_.since(at >> 12, uint32_t((uint64_t(at) + count - 1) >> 12), when); }
   uint64_t settled() const { return settled_; }  // how often held bytes had to come back
   uint64_t copies_back() const { return copies_back_; }
   // What for. Whoever is about to read says so in `reason`.
@@ -158,8 +271,10 @@ public:
     }
     return true;
   }
-  // While both numbers stay the same, so does every stamp.
-  std::pair<uint64_t, uint64_t> changes() const { return {stamps_, guest.notes}; }
+  // While this holds, a look in this frame at the same bytes finds the same ones.
+  struct Look { GuestPages::Look guest; uint64_t chip = 0; };
+  Look look() const { return {guest.look(), chip_.now()}; }
+  bool quiet(uint32_t at, uint32_t count, const Look& then) const { return !written_since(at, count, then.chip) && guest.quiet(at, count, then.guest); }
   // Changes whenever something in this range does, from whichever side. No two memories give the same for what a card has
   // in its copy: it outlives them.
   uint64_t stamp(uint32_t at, uint32_t count) const {
@@ -245,7 +360,7 @@ public:
     }
     return copy.data();
   }
-  void clear() { pages_.clear(); held_.clear(); any_ = false; }
+  void clear() { pages_.clear(); held_.clear(); any_ = false; chip_.put(0, (1u << 20) - 1); }
 
 private:
   struct Page {
@@ -286,6 +401,7 @@ private:
   mutable std::map<std::string, uint64_t> why_back_;
   mutable bool any_ = false;                     // some page has pieces on the card
   mutable std::vector<uint8_t> back_, stretch_;
+  PageStamps chip_{1u << 20};
   static uint16_t pieces(uint32_t page, uint32_t at, uint32_t count) {
     const uint64_t start = uint64_t(page) << 12, from = std::max<uint64_t>(at, start) - start, until = std::min<uint64_t>(uint64_t(at) + count, start + 4096) - start;
     return uint16_t((1u << ((until + piece - 1) / piece)) - (1u << (from / piece)));
@@ -342,6 +458,7 @@ private:
   }
   // Something new covers this range. What it covers whole is forgotten, the rest has to be fetched first.
   bool replace(uint32_t at, uint32_t count) {
+    if (count) chip_.put(at >> 12, uint32_t(std::min<uint64_t>(uint64_t(at) + count - 1, 0xFFFFFFFF) >> 12));
     std::erase_if(held_, [&](const Held& h) { return h.at >= at && uint64_t(h.at) + h.count <= uint64_t(at) + count; });
     if (any_ && count) {
       // Only pieces at the edges are covered in part

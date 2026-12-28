@@ -233,11 +233,13 @@ public:
   struct Range { uint32_t at, bytes; };
   struct Stream { uint32_t address = 0, bytes = 0, offset = 0; bool known = false; };
   struct Moment { std::array<Stream, 4> streams; std::map<uint32_t, uint32_t> saved; uint64_t clock; };
-  Moment moment() { rewinds_ = true; return {streams_, saved_, ++clock_}; }
+  // Right before the program saves guest memory, with nothing of the game in between: a save takes its marks away.
+  Moment moment() { rewinds_ = true; guest_writes.before_save(); return {streams_, saved_, ++clock_}; }
   // Guest memory is as it was then. ranges: where it is not as it was a moment ago. Pictures drawn since then stay as they
   // are until the game draws them again; see carried(). One that lasted over several frames before is put back.
   void back_to(const Moment& m, const Range* ranges, size_t count) {
     streams_ = m.streams; saved_ = m.saved;
+    guest_writes.forget();
     for (auto& s : pending_) forget(s);
     pending_ = {};
     for (auto& c : colors_) if (c.s.address && c.written >= m.clock) {
