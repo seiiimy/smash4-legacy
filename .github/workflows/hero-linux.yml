@@ -59,6 +59,9 @@ jobs:
               "$d/bridge"
               ;;
             mounts)
+              python3 -m venv "$d/py"
+              export PATH="$d/py/bin:$PATH"
+              python3 -m pip install --disable-pip-version-check --only-binary=:all: numpy==2.2.6 zstandard==0.23.0
               python3 -B tests/test_dlc_inventory.py
               python3 -B tests/test_outfit_mount.py -v
               clang -c third_party/zstd/zstddeclib.c -o "$d/z.o"
