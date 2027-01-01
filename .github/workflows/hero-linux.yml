@@ -21,7 +21,7 @@ jobs:
           git remote add origin https://github.com/seiiimy/smash4-legacy.git
           git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
-          ref=1c6a3d9d0222564a348ead29a83097da45923739
+          ref=dc3fd1942dff8adaa8b52e468d47382df2dac9b5
           git fetch -q --depth=1 --no-tags origin "$ref"
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$ref"
@@ -45,7 +45,7 @@ jobs:
               "$d/binding"
               ;;
             catalog)
-              ref=1c6a3d9d0222564a348ead29a83097da45923739
+              ref=dc3fd1942dff8adaa8b52e468d47382df2dac9b5
               git fetch -q --depth=1 --no-tags origin "$ref"
               git checkout -q --detach FETCH_HEAD
               test "$(git rev-parse HEAD)" = "$ref"
