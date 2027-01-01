@@ -27,14 +27,29 @@ class PracticeSession {
         return std::abs(pad.left_x) >= .3f || std::abs(pad.left_y) >= .3f;
     }
 
+    MenuInput panel_input(const driver::Pads& pads) {
+        const auto input = reader.read(pads);
+        practice.panel_sample(pads);
+        for (int i = 0; i < PORTS; ++i) {
+            // Returning from the menu while holding B, Start or a direction
+            // must not turn that same press into a guest action.
+            consumed[i] = input.plugged[i] ? practice_input::held(pads.player[i]) : 0;
+            stick[i] = input.plugged[i] && deflected(pads.player[i]);
+        }
+        return input;
+    }
+
     bool active(PracticeMode mode) {
         if (!mode.allowed()) close();
         return practice.opened();
     }
 public:
-    bool open(gameplay::Training& training, PracticeHost& host, PracticeMode mode) {
+    // Pass Menus::match_settings() from the committed practice launch.
+    // Both menu() and frame() consume the original physical samples.
+    bool open(gameplay::Training& training, PracticeHost& host, PracticeMode mode,
+              std::optional<MatchSettings> controls = {}) {
         close();
-        return mode.allowed() && practice.open(training, host, false, mode.profile);
+        return mode.allowed() && practice.open(training, host, false, mode.profile, std::move(controls));
     }
     void close() {
         practice.close();
@@ -67,13 +82,7 @@ public:
 
     Event menu(PracticeMode mode, const driver::Pads& pads) {
         if (!active(mode)) return Event::None;
-        const auto input = reader.read(pads);
-        for (int i = 0; i < PORTS; ++i) {
-            // Returning from the menu while holding B, Start or a direction
-            // must not turn that same press into a guest action.
-            consumed[i] = input.plugged[i] ? pads.player[i].buttons : 0;
-            stick[i] = input.plugged[i] && deflected(pads.player[i]);
-        }
+        const auto input = panel_input(pads);
         if (visible) {
             uint32_t actions = 0;
             for (int i = 0; i < PORTS; ++i)
@@ -100,7 +109,10 @@ public:
     }
     Practice::Step frame(PracticeMode mode, driver::Pads pads, bool tech_now = false) {
         if (!active(mode)) return Practice::Step::Closed;
-        if (visible) return Practice::Step::Frozen;
+        if (visible) {
+            panel_input(pads); // No edits or guest steps, but remember releases.
+            return Practice::Step::Frozen;
+        }
         const auto input = reader.read(pads); // Seed edges before entering the menu.
         for (int i = 0; i < PORTS; ++i) {
             auto& pad = pads.player[i];
@@ -108,8 +120,8 @@ public:
                 consumed[i] = 0;
                 stick[i] = false;
             }
-            consumed[i] &= pad.buttons;
-            pad.buttons &= ~consumed[i];
+            consumed[i] &= practice_input::held(pad);
+            practice_input::suppress(pad, consumed[i]);
             if (!deflected(pad)) stick[i] = false;
             if (stick[i]) pad.left_x = pad.left_y = 0;
         }

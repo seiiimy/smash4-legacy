@@ -67,9 +67,8 @@ class Training {
         bool checkpoint = false;
     };
     // Replays can reboot long after the caller's path buffers have gone away.
-    std::string image, game, saves, outfits;
-    bool legacy = false;
-    uint64_t ticks = 0;
+    std::string image, game, saves, outfits, dash;
+    os::Options startup{};  // Value settings only. Rebind the owned paths at each boot.
     std::vector<driver::Pads> tape;
     std::vector<Edit> edits;
     std::array<Slot, 4> slots{};
@@ -93,8 +92,10 @@ class Training {
         return true;
     }
     bool boot() const {
-        os::Options options{ticks, game.empty() ? nullptr : game.c_str(), saves.empty() ? nullptr : saves.c_str()};
-        options.legacy_profile = legacy;
+        auto options = startup;
+        options.game = game.empty() ? nullptr : game.c_str();
+        options.saves = saves.empty() ? nullptr : saves.c_str();
+        options.legacy_dash = dash.empty() ? nullptr : dash.c_str();
         options.legacy_outfits = outfits.empty() ? nullptr : outfits.c_str();
         return driver::start(image.c_str(), options);
     }
@@ -109,13 +110,14 @@ public:
         // unsupported requests before discarding the current tape and slots.
         if (!path || !*path || options.probe_update_only || options.partial_archives ||
             (options.game && !*options.game) || (options.saves && !*options.saves) ||
-            !options.valid_outfits()) return false;
+            !options.valid_outfits() || !options.valid_landing()) return false;
         image = path;
         game = options.game ? options.game : "";
         saves = options.saves ? options.saves : "";
-        legacy = options.legacy_profile;
         outfits = options.legacy_outfits ? options.legacy_outfits : "";
-        ticks = options.start_time;
+        dash = options.legacy_dash ? options.legacy_dash : "";
+        startup = options;
+        startup.game = startup.saves = startup.legacy_outfits = startup.legacy_dash = nullptr;
         state = {};
         tape.clear();
         edits.clear();
