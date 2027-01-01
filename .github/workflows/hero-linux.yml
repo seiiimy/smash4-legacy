@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [products, paired, arm, x64, movement]
+        suite: [host, catalog, menus, mounts, regression]
     steps:
       - name: Fetch only the public source revision
         shell: bash
@@ -21,7 +21,7 @@ jobs:
           git remote add origin https://github.com/seiiimy/smash4-legacy.git
           git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
-          ref=d4a2ea58a08d36dbcd1e49850e40f4732e12c2af
+          ref=1c6a3d9d0222564a348ead29a83097da45923739
           git fetch -q --depth=1 --no-tags origin "$ref"
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$ref"
@@ -45,7 +45,7 @@ jobs:
               "$d/binding"
               ;;
             catalog)
-              ref=5981840d2f23d7e62c948a2b9267856f9b60fe57
+              ref=1c6a3d9d0222564a348ead29a83097da45923739
               git fetch -q --depth=1 --no-tags origin "$ref"
               git checkout -q --detach FETCH_HEAD
               test "$(git rev-parse HEAD)" = "$ref"
@@ -88,6 +88,19 @@ jobs:
                 clang++ -std=c++20 -Wall -Wextra -Werror -ffp-contract=off -I runtime/ppc "tests/$t.cpp" -o "$d/training"
                 "$d/training"
               done
+              ;;
+            regression)
+              git fetch -q --depth=1 --no-tags origin 5981840d2f23d7e62c948a2b9267856f9b60fe57
+              git restore --source=FETCH_HEAD --worktree -- game/presentation/host_files.h
+              clang++ -std=c++20 -Wall -Wextra -Werror -I runtime/ppc tests/presentation/host.cpp -o "$d/prior"
+              if "$d/prior" > "$d/old" 2>&1; then echo "Conflict was not reproduced"; exit 1; fi
+              tail -n 24 "$d/old"
+              grep -q '^FAIL conflicting part records stay invalid,' "$d/old"
+              test "$(grep -c '^FAIL ' "$d/old")" = 1
+              git restore --source=HEAD --worktree -- game/presentation/host_files.h
+              git diff --exit-code HEAD -- game/presentation/host_files.h
+              clang++ -std=c++20 -Wall -Wextra -Werror -I runtime/ppc tests/presentation/host.cpp -o "$d/after"
+              "$d/after"
               ;;
             products)
               python3 -I -B tests/oracle/test_paired_products.py -v
