@@ -6,12 +6,12 @@ permissions: {}
 jobs:
   test:
     if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
-    runs-on: ${{ matrix.suite == 'arm' && 'macos-15' || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.suite == 'arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
-        suite: [host, menus, catalog, paired, arm, x64]
+        suite: [host, catalog, arm, x64]
     steps:
       - name: Fetch only the public source revision
         shell: bash
@@ -41,7 +41,7 @@ jobs:
               "$d/binding"
               ;;
             catalog)
-              ref=5576297ea8613dfd292e241c5d52714dea232b15
+              ref=259beba774e69dd51974f9ca34037f2a03a869b7
               git fetch -q --depth=1 --no-tags origin "$ref"
               git checkout -q --detach FETCH_HEAD
               test "$(git rev-parse HEAD)" = "$ref"
@@ -51,6 +51,8 @@ jobs:
               python3 -m venv "$d/py"
               export PATH="$d/py/bin:$PATH"
               python3 -m pip install --only-binary=:all: numpy==2.2.6 pillow==11.3.0
+              python3 -B tests/presentation/test_installed.py -v
+              python3 -B tests/presentation/test_roster.py -v
               python3 -B tests/presentation/test_recolor.py
               python3 -B tests/presentation/test_screen_script.py
               ;;
@@ -88,7 +90,7 @@ jobs:
               ;;
             arm|x64)
               case "$SUITE" in
-                arm) test "$(uname -m)" = arm64 ;;
+                arm) test "$(uname -m)" = aarch64 ;;
                 x64) test "$(uname -m)" = x86_64 ;;
               esac
               uname -sm
