@@ -69,6 +69,12 @@ def counters(lines, rows=None):
     return guest, (*draws, approximate)
 
 
+def first_unserved(guest, screens):
+    """First measured request shortfall. A missing guest counter is unknown."""
+    return min((f for f, count in guest.items()
+                if f in screens and count > screens[f]["swaps"]), default=None)
+
+
 class Capture:
     def __init__(self, folder):
         self.folder = folder
@@ -94,6 +100,9 @@ class Capture:
         gaps = [f for f in times if not self.screens[f]["swaps"]]
         held = sum(self.guest.get(f) == 0 for f in gaps)
         unknown = sum(f not in self.guest for f in gaps)
+        unserved = first_unserved(self.guest, self.screens)
+        print(f"first measured request shortfall {unserved}, "
+              f"first uninstrumented gap {next((f for f in gaps if f not in self.guest), None)}")
         print(f"issued {drawn}/{total}, skipped {total - drawn}, approximate {approximate}")
         print(f"missing {len(gaps)}, first {next(iter(gaps), None)}, "
               f"guest delta zero {held}, positive {len(gaps)-held-unknown}, unknown {unknown}")
@@ -114,7 +123,7 @@ class Capture:
         except ValueError as err:
             print(f"strict verification failed: {err}")
             return False
-        return drawn == total
+        return drawn == total and unserved is None
 
 
 def samples(folder, name):

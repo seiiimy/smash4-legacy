@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <span>
+#include <vector>
 
 namespace gfx {
 // A presentation-only translation for one stable draw. The caller owns
@@ -46,5 +48,46 @@ private:
     return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]);
   }
   std::optional<Sample> previous_, current_;
+};
+// One confirmed draw list for both displays. Draw indices refer only to
+// this tick. Stable object and camera IDs must come from a validated binding.
+// Unsupported slots use the original commands. Never step or wait for a tick.
+class PoseBatch {
+public:
+  struct Override {
+    std::size_t draw;
+    PoseHistory::Position position;
+  };
+  using Slot = std::optional<PoseHistory::Sample>;
+
+  void clear() {
+    history_.clear();
+    overrides_.clear();
+  }
+
+  // Pass an empty list on a held swap, and clear explicitly on restore.
+  // Reordering different objects invalidates the affected slots.
+  void confirm(uint64_t tick, std::span<const Slot> draws, bool cut = false) {
+    overrides_.clear();
+    history_.resize(draws.size());
+    for (std::size_t i = 0; i < draws.size(); ++i) {
+      const auto& pose = draws[i];
+      if (pose && pose->tick == tick) history_[i].observe(pose, cut);
+      else history_[i].clear();
+    }
+  }
+
+  // Presentation-only overrides for a second draw of the confirmed interval.
+  // Empty means hold. The span expires on the next batch operation.
+  std::span<const Override> midpoint() {
+    overrides_.clear();
+    for (std::size_t i = 0; i < history_.size(); ++i)
+      if (auto pos = history_[i].between(.5)) overrides_.push_back({i, *pos});
+    return overrides_;
+  }
+
+private:
+  std::vector<PoseHistory> history_;
+  std::vector<Override> overrides_;
 };
 }  // namespace gfx

@@ -17,6 +17,12 @@ class Swaps(unittest.TestCase):
     summary = ["DRAWN 2 of 3 draws,", "APPROXIMATE 1 draws with a fallback",
                "25421 frames in 400.0 s, 25138 pictures asked for"]
 
+    def test_request_shortfall(self):
+        screens = {2628: {"swaps": 0}, 23240: {"swaps": 1}, 23241: {"swaps": 0}}
+        self.assertIsNone(route.first_unserved({2628: 0, 23240: 1}, screens))
+        self.assertEqual(route.first_unserved({23241: 1, 23240: 2}, screens), 23240)
+        self.assertEqual(route.first_unserved({2628: 1}, screens), 2628)
+
     def test_sparse_counter(self):
         guest, draws = route.counters(["DRAWN 0 of 0 draws,", "GUEST_SWAP 2628 9 9",
                                         "GUEST_SWAP 23240 17 18", *self.summary])

@@ -64,5 +64,28 @@ int main() {
     poses.clear();
     if (poses.between(.5)) return 12;
   }
+  gfx::PoseBatch batch;
+  std::array<gfx::PoseBatch::Slot, 3> draws{};
+  for (uint64_t n = 0; n < 600; ++n) {
+    draws[0] = Sample{n, 2, 7, {1, 2, 3}};  // stationary HUD
+    draws[2] = Sample{n, 3, 7, {float(n * 2), 1, 2}};
+    batch.confirm(n, draws, n == 300);
+    const auto mid = batch.midpoint();
+    if (n == 0 || n == 300) {
+      if (!mid.empty()) return 19;
+    } else if (mid.size() != 1 || mid[0].draw != 2 ||
+               mid[0].position != History::Position{float(n * 2 - 1), 1, 2}) return 20;
+    if (draws[2]->position[0] != float(n * 2)) return 21;
+  }
+  batch.confirm(600, {}); // no guest swap
+  if (!batch.midpoint().empty()) return 22;
+  batch.confirm(601, draws); // stale slots
+  draws[2] = Sample{602, 3, 7, {1204, 1, 2}};
+  batch.confirm(602, draws);
+  if (!batch.midpoint().empty()) return 23;
+  batch.clear();
+  draws[2] = Sample{603, 3, 7, {1206, 1, 2}};
+  batch.confirm(603, draws);
+  if (!batch.midpoint().empty()) return 24;
   std::puts("PASS rigid pose phases, holds, rewinds and camera cuts (synthetic only)");
 }
