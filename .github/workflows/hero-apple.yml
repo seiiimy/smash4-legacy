@@ -1,4 +1,4 @@
-name: Synthetic Apple silicon and Linux engine comparison
+name: Synthetic Linux ARM64 and x86 engine comparison
 "on":
   push:
     branches: [hero/verify-apple-352]
@@ -106,21 +106,21 @@ jobs:
               with open(os.environ["GITHUB_OUTPUT"], "a") as f:
                   print(case + "=" + digest, file=f)
           PYCODE
-  apple_arm64:
+  linux_arm64:
     if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
-    runs-on: macos-15
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     needs: linux_x64
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       GIT_TERMINAL_PROMPT: "0"
-      TARGET: mac-arm64
+      TARGET: linux-arm64
     steps:
       - name: Fetch the public commit without credentials
         shell: bash
         run: |
           set -euo pipefail
-          test "$(uname -sm)" = "Darwin arm64"
+          test "$(uname -sm)" = "Linux aarch64"
           git init -q
           git remote add origin https://github.com/seiiimy/smash4-legacy.git
           git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
@@ -128,8 +128,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           # Python 3.10+ supports the fixture scripts' Path.write_text(newline=...).
           chosen=
-          for bin in "$RUNNER_TOOL_CACHE"/Python/3.12.*/arm64/bin /opt/homebrew/opt/python@3.12/libexec/bin /opt/homebrew/bin /usr/bin; do
-            if [ -x "$bin/python3" ] && "$bin/python3" -c 'import sys,platform; sys.exit(not (sys.version_info >= (3,10) and platform.machine() == "arm64"))'; then
+          for bin in "$RUNNER_TOOL_CACHE"/Python/3.12.*/arm64/bin /usr/bin; do
+            if [ -x "$bin/python3" ] && "$bin/python3" -c 'import sys,platform; sys.exit(not (sys.version_info >= (3,10) and platform.machine() == "aarch64"))'; then
               chosen="$bin/python3"
               break
             fi
@@ -165,7 +165,7 @@ jobs:
             -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DS4_GENERATED="$b/gen" -DS4_CHECK_RETURNS=ON -DS4_REVISION="$GITHUB_SHA"
           cmake --build "$b/out" --target headless --parallel 2
-      - name: Verify repeated local traces and compare both scripts to Linux
+      - name: Verify repeated local traces and compare both scripts to Linux x64
         id: verify
         shell: bash
         env:
@@ -174,28 +174,55 @@ jobs:
         run: |
           set -euo pipefail
           "$PY" - <<'PYCODE'
-          import hashlib, json, os, pathlib, sys
+          import hashlib, json, os, pathlib, platform, re, subprocess, sys, tempfile
           sys.path.insert(0, "tests/release")
           import platform_fixture as fx
+          # Diagnostic only. Linux ARM64 isn't an audit.PLATFORMS release target.
+          # Require its real trace label and leave all release allowlists untouched.
           target = os.environ["TARGET"]
           rev = os.environ["GITHUB_SHA"]
-          out = pathlib.Path("build/fixture-pairs")
-          fx.collect(pathlib.Path("build/driver-fixture/out/headless").resolve(strict=True), out, rev)
-          result = fx.compare(out, rev)
-          if (fx.host() != target or result["platforms"] != [target] or result["scope"] != "synthetic"
-                  or result["release_authorized"] is not False or result["revision"] != rev
-                  or result["paired_frames"] != 600 or result["reference_comparisons"] != 0
+          if (target != "linux-arm64" or platform.system() != "Linux" or platform.machine() != "aarch64"
+                  or not re.fullmatch("[0-9a-f]{40}", rev)
                   or fx.CASES != ("neutral", "exchange") or fx.FRAMES != 300):
-              raise SystemExit("Unexpected synthetic host, scope or coverage")
-          print(json.dumps(result, sort_keys=True))
-          for case in fx.CASES:
-              # tests/release/audit.py::traces strips only compiler and platform labels.
-              meta, rows = fx.replay.read_trace(out / "traces" / target / (case + "-0.txt"), 0, 300, 0)
+              raise SystemExit("Unexpected host, revision or synthetic coverage")
+          root = fx.replay.FIXTURE
+          exe = (root / "out/headless").resolve(strict=True)
+          image = (root / "gen/image.bin").resolve(strict=True)
+          samples = {}
+          with tempfile.TemporaryDirectory() as tmp:
+              for case in fx.CASES:
+                  script = pathlib.Path(tmp) / (case + ".txt")
+                  script.write_text(fx.replay.fixture_script(300 if case == "exchange" else 0),
+                                    encoding="ascii", newline="\n")
+                  pair = []
+                  for attempt in range(2):
+                      log = pathlib.Path(tmp) / f"{case}-{attempt}.txt"
+                      subprocess.run([exe, "--image", image, "--script", script, "--log", log,
+                                      "--frames", "300"], stdin=subprocess.DEVNULL, timeout=90, check=True)
+                      fx.audit.check_file(log, target)
+                      meta, rows = fx.replay.read_trace(log, 0, 300, 0)
+                      if (meta["platform"] != "linux arm64" or meta["revision"] != rev
+                              or meta["build"] == "unknown" or "config=Release" not in meta["build"].split()
+                              or "-DS4_CHECK_RETURNS" not in meta["build"].split()
+                              or "-ffp-contract=off" not in meta["build"].split()):
+                          raise SystemExit("Unexpected binary, compiler settings or trace producer")
+                      fx.audit.check_build(target, meta["build"])
+                      pair.append((meta, rows))
+                  fx.replay.compare(*pair)
+                  samples[case] = pair[0]
+          if samples["neutral"][0]["build"] != samples["exchange"][0]["build"]:
+              raise SystemExit("Fixture build changed between scripts")
+          response = fx.response(target, samples)
+          for case, (meta, rows) in samples.items():
+              # The x64 job uses exactly the same normalization as audit.traces.
               normalized = ({**meta, "platform": "", "build": ""}, rows)
               raw = json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode("ascii")
               digest = hashlib.sha256(raw).hexdigest()
               print(target, case, len(rows), "frames", digest)
               if digest != os.environ["REF_" + case.upper()]:
-                  raise SystemExit("Missing or mismatched Linux reference for " + case)
-          print("PASS synthetic only: 600 frames across Linux x64 and macOS ARM64, two runs per script per host")
+                  raise SystemExit("Missing or mismatched Linux x64 reference for " + case)
+          print(json.dumps(dict(scope="synthetic", revision=rev, platform=target,
+                                build=meta["build"], paired_frames=600, reference="linux-x64",
+                                matched_normalized_frames=600, response=response,
+                                release_authorized=False), sort_keys=True))
           PYCODE
