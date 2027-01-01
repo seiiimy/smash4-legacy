@@ -15,10 +15,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           git init -q
           git remote add origin https://github.com/seiiimy/smash4-legacy.git
-          git fetch --no-tags --depth=1 origin 'f41e2897e851ed39a21dd4a58f414b5e6913f909'
+          git fetch --no-tags --depth=1 origin '892f549e676f36758ba96e123d8000e878caf5aa'
           git checkout -q --detach FETCH_HEAD
-          if ((git rev-parse HEAD) -ne 'f41e2897e851ed39a21dd4a58f414b5e6913f909') { throw 'Revision mismatch' }
-      - name: Stage verified compiler and synthetic video tools in runner temp
+          if ((git rev-parse HEAD) -ne '892f549e676f36758ba96e123d8000e878caf5aa') { throw 'Revision mismatch' }
+      - name: Stage verified compiler and synthetic guest tools in runner temp
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -49,6 +49,10 @@ jobs:
           $env:PATH = "$tools;$env:PATH"
           clang++ --version
           zig version
+          foreach ($test in 'tests/test_launcher_profiles.py','tests/driver/test_gc_play.py','tests/driver/test_play_profiles.py') {
+            python -B $test
+            if ($LASTEXITCODE) { throw "Launcher check failed $test" }
+          }
           python -B tests/test_build_game.py
           if ($LASTEXITCODE) { throw 'Player build selection tests failed' }
           python -B -c "import pathlib,sys,subprocess as s;sys.path.insert(0,'tests/windows');import rollback as r;b=pathlib.Path('build/player-fixture').resolve();b.mkdir(parents=True);g=pathlib.Path('tests/driver/guest.c').resolve();a=b/'imports.S';a.write_bytes(s.check_output([sys.executable,'tests/os/imports.py',g]));r.compile_guest(b,[g,a])"
