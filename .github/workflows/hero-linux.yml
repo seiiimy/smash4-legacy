@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [host, catalog, arm, x64]
+        suite: [host, catalog, arm, x64, menus]
     steps:
       - name: Fetch only the public source revision
         shell: bash
