@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "practice.h"
+#include "practice_screen.h"
 
 namespace presentation {
 // Supplied from the live session, including on the first frame of a mode change.
@@ -19,6 +19,8 @@ struct PracticeMode {
 class PracticeSession {
     Practice practice;
     MenuPads reader;
+    bool visible = false;
+    std::string feedback;
     std::array<uint32_t, PORTS> consumed{};
     std::array<bool, PORTS> stick{};
     static bool deflected(const os::Pad& pad) {
@@ -37,10 +39,31 @@ public:
     void close() {
         practice.close();
         reader = {};
+        hide();
         consumed = {};
         stick = {};
     }
     const Practice& controls() const { return practice; }
+
+    // Host can open the panel from play or pause. Back preserves the
+    // previous freeze state. No game tick runs while the panel owns input.
+    bool show(PracticeMode mode) {
+        visible = active(mode);
+        feedback.clear();
+        return visible;
+    }
+    void hide() {
+        visible = false;
+        feedback.clear();
+    }
+    std::vector<Sprite> screen(PracticeMode mode) {
+        if (!active(mode) || !visible) return {};
+        auto out = practice_screen(practice, feedback);
+        screens::Page actions;
+        actions.text("X Save   Y Restore   Slot 1", 530, 676, 520, 34);
+        out.insert(out.end(), actions.out.begin(), actions.out.end());
+        return out;
+    }
 
     Event menu(PracticeMode mode, const driver::Pads& pads) {
         if (!active(mode)) return Event::None;
@@ -51,10 +74,26 @@ public:
             consumed[i] = input.plugged[i] ? pads.player[i].buttons : 0;
             stick[i] = input.plugged[i] && deflected(pads.player[i]);
         }
-        return practice.tick(input);
+        if (visible) {
+            uint32_t actions = 0;
+            for (int i = 0; i < PORTS; ++i)
+                if (input.plugged[i]) actions |= input.pressed[i];
+            if (actions) feedback.clear();
+            if (actions == MENU_NEXT || actions == MENU_PREVIOUS) {
+                if (actions == MENU_NEXT)
+                    feedback = save(mode, 0) ? "Saved" : "Save failed";
+                else
+                    feedback = load(mode, 0) == gameplay::Training::Loaded::Missing ? "Unavailable" : "Restored";
+                return Event::Preview;
+            }
+        }
+        const auto event = practice.tick(input);
+        if (event == Event::Back) hide();
+        return event;
     }
     Practice::Step frame(PracticeMode mode, driver::Pads pads, bool tech_now = false) {
         if (!active(mode)) return Practice::Step::Closed;
+        if (visible) return Practice::Step::Frozen;
         const auto input = reader.read(pads); // Seed edges before entering the menu.
         for (int i = 0; i < PORTS; ++i) {
             auto& pad = pads.player[i];

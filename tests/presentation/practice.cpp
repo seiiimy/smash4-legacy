@@ -495,6 +495,60 @@ void session_controls() {
         CHECK(r.host.clean() && r.host.history_clears == 3);
     }
 }
+void visible_session() {
+    for (int seat : {0, 1}) {
+        Room r(false);
+        PracticeSession s;
+        CHECK(s.open(r.training, r.host, offline));
+        auto& pad = r.held.player[seat];
+        auto& other = r.held.player[1 - seat];
+        auto has = [&](const std::string& label) {
+            for (const auto& item : s.screen(offline))
+                if (item.kind == Sprite::Text && item.id == label) return true;
+            return false;
+        };
+        auto tap = [&](uint32_t key) {
+            pad.buttons = key;
+            CHECK(s.menu(offline, r.held) == Event::Preview);
+            CHECK(s.menu(offline, r.held) == Event::None);
+            pad.buttons = 0;
+            CHECK(s.menu(offline, r.held) == Event::None);
+        };
+        CHECK(s.screen(offline).empty());
+        CHECK(s.frame(offline, r.held) == Step::Played);
+        pad.buttons = PAD_PLUS;
+        CHECK(s.frame(offline, r.held) == Step::Frozen);
+        pad.buttons = 0;
+        CHECK(s.show(offline) && has("Paused") && has("X Save   Y Restore   Slot 1"));
+        CHECK(s.menu(offline, r.held) == Event::None);
+        tap(PAD_Y);
+        CHECK(has("Unavailable"));
+        tap(PAD_R);
+        tap(PAD_X);
+        CHECK(has("Saved"));
+        tap(PAD_R);
+        CHECK(has("20%"));
+        tap(PAD_Y);
+        CHECK(has("Restored") && has("10%") && r.host.history_clears == 1);
+        CHECK(s.frame(offline, r.held) == Step::Frozen && driver::frame() == 1);
+        pad.buttons = PAD_B;
+        CHECK(s.menu(offline, r.held) == Event::Back && s.screen(offline).empty());
+        CHECK(s.frame(offline, r.held) == Step::Frozen);
+        other.buttons = PAD_PLUS | PAD_A;
+        CHECK(s.frame(offline, r.held) == Step::Played);
+        CHECK(toy::last.player[1 - seat].buttons == PAD_A && !toy::last.player[seat].buttons);
+        for (bool online : {true, false}) {
+            auto denied = offline;
+            denied.online = online;
+            denied.tournament = !online;
+            CHECK(s.show(offline) && has("Running"));
+            CHECK(s.screen(denied).empty() && !s.show(offline));
+            CHECK(s.open(r.training, r.host, offline));
+        }
+        s.close();
+    }
+}
+
 void session_modes() {
     auto online = offline, tournament = offline, competitive = offline;
     online.online = tournament.tournament = competitive.competitive = true;
@@ -565,5 +619,5 @@ int main() {
         {"saved positions after a change", slots_after_a_change}, {"ordered edits", ordered_edits},
         {"rewound two-seat branches", rewind_branches}, {"failed edited replay", edit_failures}, {"replay profile", replay_profile},
         {"competitive and Vanilla", competitive_and_vanilla}, {"session controls", session_controls},
-        {"session modes", session_modes}});
+        {"visible session", visible_session}, {"session modes", session_modes}});
 }

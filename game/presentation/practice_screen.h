@@ -6,7 +6,7 @@
 namespace presentation {
 // Draw only while the offline practice controls are open. The host owns
 // the switch between this menu and the live training view.
-inline std::vector<Sprite> practice_screen(const Practice& practice) {
+inline std::vector<Sprite> practice_screen(const Practice& practice, const std::string& feedback = {}) {
     if (!practice.opened()) return {};
     static constexpr const char* labels[] = {
         "P1 damage", "P2 damage", "P1 endless shield", "P2 endless shield",
@@ -16,6 +16,7 @@ inline std::vector<Sprite> practice_screen(const Practice& practice) {
     screens::Page page;
     page.base("Practice", "Up / Down   Move     Left / Right   Change     L / R   10%     B   Back");
     page.text(practice.frozen() ? "Paused" : "Running", 950, 58, 280, 42);
+    if (!feedback.empty()) page.text(feedback, 650, 58, 265, 42);
     const std::string focus = practice.view();
     for (int i = 0; i < int(std::size(labels)); ++i) {
         const float x = i < 7 ? 112 : 744;
