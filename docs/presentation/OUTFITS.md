@@ -8,6 +8,7 @@ Fighter and outfit picks for two controllers, from the pads to what each player'
 |---|---|
 | [outfits.h](../../game/presentation/outfits.h) | `OutfitSelect`, the `View` and `Event` it gives back, and the `Catalog` the host supplies |
 | [menu_pads.h](../../game/presentation/menu_pads.h) | Fresh presses from `driver::Pads`, for any menu |
+| [outfit_binding.h](../../game/presentation/outfit_binding.h) | `OutfitBinding`: from both locked picks to the files the game uses for them |
 | [example.cpp](../../tests/presentation/example.cpp) | The smallest complete host |
 
 ## Use
@@ -86,14 +87,52 @@ It also has to supply two things:
 Online, a tag's outfit is only on its player's PC. Both sides need the confirmed fighter and outfit IDs before the match,
 since whatever the guest keeps about them is part of the memory hash.
 
+## What the match gets
+
+`OutfitBinding` turns both locked picks into one `OutfitPair`: for each seat the model, select portrait, HUD stock icon, results
+portrait, team and glow, all of one slot. It is both seats or nothing, and nothing can change it afterwards.
+
+```cpp
+const OutfitBinding binding(installed);                     // once, when the content is installed
+
+// Go::Game or Go::Practice, rematches included, next to the match settings
+const auto settings = menus.match_settings();
+const auto looks = binding.bind(menus);
+if (!settings || !looks.pair) return refuse(looks.error, looks.port);
+const BoundOutfit& seat = looks.pair->seat(port);           // model, select, stock, results, team, glow
+```
+
+| The host fills in, for each slot | |
+|---|---|
+| `slot` | The same `Outfit` that its `Catalog` gives for that slot |
+| `parts` | Four files in the order of `PartKind`. `fighter`, `outfit` and `kind` are what the file was made for, from its own record or name. Copying them from the slot would hide a mixed one |
+
+| It refuses | `BindError` |
+|---|---|
+| A slot that is not installed, or lacks a part | `Unknown`, `Missing` |
+| A part of another slot, fighter or kind, a file that is in two slots, one file as two of body, portrait and icon, a slot that is there twice, or other files than the menus showed | `Mixed` |
+| A team color the outfit does not have without glow, or glow without a team | `Team` |
+| A seat that is not locked, or a pick and settings of different tags | `NotLocked`, `Tags` |
+| No running match, a replay, or Vanilla | `NoMatch` |
+
+- **A bad slot refuses only itself**, and the one it shares a file with. `check(fighter, outfit)` says so before anybody can pick it.
+- **Both portraits may be one file**, if they come as one bundle, also the catalog's. Nothing else shares a file, in the catalog
+  or the parts.
+- **The pair stays the same** through a lost controller, the results and a rematch, whatever the menus do meanwhile.
+- **In a solo practice** the empty seat has `present` false and nothing else.
+- **Keep it on this machine.** It has no tag, which are in the match settings, but its file IDs are the host's own and can be
+  private paths. Leave it out of reports, logs and sessions. `BindError` and the port are safe to show.
+- **Which of the game's four portraits is which** (`chr_00`, `chr_11`, `chr_12`, `chr_13`) is for the host to say. It is not
+  decided here.
+
 ## Checks
 
 ```text
 python tests/presentation/run.py
 ```
 
-It needs Clang and builds in a temporary folder. The 13 cases cover each rule above on both ports, broken pads, and eight
-seeded runs of 4,000 frames with random pads and requests. Run on Linux x64. For Windows it has
+It needs Clang and builds in a temporary folder. The cases cover each rule above on both ports, broken pads, and eight
+seeded runs of 4,000 frames with random pads and requests. `outfit_binding.cpp` plays every slot on both seats into a match. Run on Linux x64. For Windows it has
 only been cross-compiled with MinGW, not run.
 
 Still open, in the game: the model, select portrait, HUD stock and results portrait of all outfits on both ports, mirror
