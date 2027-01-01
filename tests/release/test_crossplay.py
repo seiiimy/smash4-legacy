@@ -1,10 +1,14 @@
 """Entirely synthetic parser tests. Never use these values as release evidence."""
 # SPDX-License-Identifier: GPL-3.0-or-later
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import itertools
+import json
 import unittest
 from unittest.mock import patch
 
 import crossplay as cp
+import check_partner
 
 REV = "a" * 40
 EXE = "1" * 64
@@ -53,6 +57,51 @@ def interop(revision=REV, platforms=SYSTEMS):
     return dict(schema="s4-interop-2", revision=revision, scope="real-4glory", authorized=True,
                 version=v, title="0005000010144F00", update=304, profiles=profiles,
                 builds=builds, sessions=sessions, refusals=refusals)
+
+
+class PartnerVersions(unittest.TestCase):
+    @patch.object(cp, "release_bytes")
+    def test_independent_versions_and_no_release_credit(self, fetch):
+        fetch.return_value = json.dumps(dict(RELEASE, latestVersion="0.3.37", minOnlineVersion="0.3.34")).encode()
+        for native, poyo in (("0.3.37", "0.3.37"), ("0.3.34", "0.3.37"),
+                             ("0.3.37", "0.3.31"), ("0.3.38", "0.3.31")):
+            with self.subTest(native=native, poyo=poyo), redirect_stdout(StringIO()) as output:
+                code = check_partner.main(["--native", native, "--cemu-poyo", poyo])
+                result = json.loads(output.getvalue())
+                self.assertEqual(code, int(not (native == poyo == "0.3.37")))
+                self.assertIs(result["native_current"], native == "0.3.37")
+                self.assertIs(result["poyo_current"], poyo == "0.3.37")
+                self.assertIs(result["installer_requires_alpha"], True)
+                self.assertIs(result["gameplay_verified"], False)
+                self.assertIs(result["release_authorized"], False)
+        self.assertEqual(fetch.call_count, 4)
+
+    @patch.object(cp, "release_bytes")
+    def test_invalid_local_or_public_input(self, fetch):
+        with self.assertRaises(ValueError):
+            check_partner.preflight("0.3.37", "unknown")
+        fetch.assert_not_called()
+        duplicate = b'{"product":"other",' + json.dumps(RELEASE).encode()[1:]
+        for raw in (duplicate, b"[]", b"bad",
+                    json.dumps(dict(RELEASE, installerRequiresAlpha=1)).encode(),
+                    json.dumps(dict(RELEASE, minOnlineVersion="0.3.40")).encode()):
+            fetch.return_value = raw
+            with self.assertRaises((ValueError, check_partner.audit.Invalid)):
+                check_partner.preflight("0.3.37", "0.3.37")
+        fetch.side_effect = ValueError("unavailable")
+        with self.assertRaisesRegex(ValueError, "unavailable"):
+            check_partner.preflight("0.3.37", "0.3.37")
+
+    @patch.object(cp, "release_bytes")
+    def test_cli_does_not_echo_failure_details(self, fetch):
+        for failure in (OSError, TimeoutError, ValueError):
+            fetch.side_effect = failure("private/sentinel")
+            with redirect_stderr(StringIO()) as errors, redirect_stdout(StringIO()) as output:
+                with self.assertRaises(SystemExit) as stop:
+                    check_partner.main(["--native", "0.3.37", "--cemu-poyo", "0.3.37"])
+                self.assertEqual(stop.exception.code, 2)
+                self.assertEqual(output.getvalue(), "")
+                self.assertNotIn("sentinel", errors.getvalue())
 
 
 class Interop(unittest.TestCase):

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "course": "8dae588bc320fcc62351796feb5b13d09cf0126c069cd2bbd5685100b2bd3c48",
-  "updated": "2027-01-01T01:50:42.031Z",
+  "updated": "2027-01-01T02:55:36.203Z",
   "seimyOriginalPercent": 44,
   "results": {
     "update-check": {
@@ -7830,6 +7830,14 @@
       "source": "0b82c7367574fbe3571d4d1ce615be2d15f156d3",
       "name": "Hero · Built an independent check for both landing windows",
       "note": "The optimized runner linked and rejected 17 invalid combinations before launch. All ten installed aerial motion pairs resolved. The reader passed tests for both seats and rejected altered samples. This adds no gameplay credit."
+    },
+    {
+      "at": "2027-01-01T02:55:36.203Z",
+      "id": "live-crossplay",
+      "author": "Hero",
+      "source": "292cea8906a028a69382301e71e66cf51b95031e",
+      "name": "Hero · Checked both 4Glory release numbers before pairing",
+      "note": "The public feed listed 0.3.37 as current and 0.3.34 as the online minimum. The version check accepted 0.3.37 and rejected 0.3.34 and 0.3.31. Both clients still require independent gameplay tests. No connection or release was approved."
     }
   ],
   "demoRevision": "cbe6b13c79693324e737cf54b4c4159622919ae7"
