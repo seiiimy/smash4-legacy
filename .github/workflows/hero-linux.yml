@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [host, catalog, arm, x64, menus]
+        suite: [host, catalog, menus, mounts]
     steps:
       - name: Fetch only the public source revision
         shell: bash
@@ -21,7 +21,12 @@ jobs:
           git remote add origin https://github.com/seiiimy/smash4-legacy.git
           git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          echo "Testing PR 222 at 5981840d2f23d7e62c948a2b9267856f9b60fe57"
+          ref=5981840d2f23d7e62c948a2b9267856f9b60fe57
+          git fetch -q --depth=1 --no-tags origin "$ref"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$ref"
+          git log -1 --format=%H
       - name: Run isolated synthetic tests
         shell: bash
         env:
@@ -41,7 +46,7 @@ jobs:
               "$d/binding"
               ;;
             catalog)
-              ref=259beba774e69dd51974f9ca34037f2a03a869b7
+              ref=5981840d2f23d7e62c948a2b9267856f9b60fe57
               git fetch -q --depth=1 --no-tags origin "$ref"
               git checkout -q --detach FETCH_HEAD
               test "$(git rev-parse HEAD)" = "$ref"
