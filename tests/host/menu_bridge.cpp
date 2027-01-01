@@ -270,6 +270,7 @@ void installed_pair() {
     h.select();
     CHECK(h.frame(PAD_A) == Go::Game);
     auto start = [&] { return host::menu::launch_versus(h.menus, h.event, h.raw, h.ids, h.base); };
+    CHECK(!host::menu::launch_practice(h.menus, Go::Practice, h.raw, h.ids, {Profile::Legacy, true}));
     const auto first = start();
     CHECK(first.has_value());
     if (!first) return;
@@ -307,6 +308,88 @@ void installed_pair() {
     CHECK(h.frame(0, PAD_A) == Go::Game);
     const auto again = start();
     CHECK(again && again->outfits == first->outfits && bytes(again->descriptor) == bytes(first->descriptor));
+}
+
+void offline_practice() {
+    using host::menu::launch_practice;
+    const PracticeMode offline{Profile::Legacy, true};
+    for (unsigned seats : {1u, 2u, 3u}) {
+        caller::Content data;
+        caller::Host h(data);
+        auto ids = bindings(data);
+        const int lead = seats == 2 ? 1 : 0;
+        const auto tap = [&](uint32_t key) { return lead ? h.tap(0, key) : h.tap(key, 0); };
+        const auto start = [&] { return launch_practice(h.menus, Go::Practice, h.held, ids, offline); };
+        for (int i = 0; i < PORTS; ++i) if (!(seats & (1u << i))) h.held.player[i] = {};
+        for (auto key : {PAD_A, PAD_DOWN, PAD_A}) tap(key);
+        CHECK(h.menus.practice() && !start());
+        if (seats & 1) CHECK(h.menus.fighters().choose(0, "alpha", "c3"));
+        if (seats & 2) CHECK(h.menus.fighters().choose(1, "beta", "c4"));
+        h.tap(seats & 1 ? uint32_t(PAD_A) : 0u, seats & 2 ? uint32_t(PAD_A) : 0u);
+        tap(PAD_PLUS);
+        CHECK(h.menus.place() == Place::Stages && !start());
+        CHECK(h.menus.stage_screen().choose("harbor", "alt1"));
+        h.held.player[lead].buttons = PAD_A;
+        CHECK(h.step() == Go::Practice && h.settings.has_value());
+        const auto first = start();
+        CHECK(first.has_value());
+        if (!first) return;
+        CHECK(first->stage.stage == 301 && first->stage.alternate == 7 && first->settings == h.settings);
+        CHECK(!host::menu::launch_versus(h.menus, Go::Game, h.held, ids, h.descriptor));
+        for (int i = 0; i < PORTS; ++i) {
+            const bool occupied = (seats & (1u << i)) != 0;
+            const auto& look = first->outfits.seat(i);
+            const auto& player = first->players[i];
+            CHECK(look.port == i && look.present == occupied && player.has_value() == occupied);
+            if (occupied) {
+                CHECK(look.model == (i ? "beta-c4-costume" : "alpha-c3-costume"));
+                CHECK(player && player->character == (i ? 13 : 71) && player->color == (i ? 44 : 43));
+                auto bad = ids;
+                bad.fighters.erase({look.fighter, look.outfit});
+                CHECK(!launch_practice(h.menus, Go::Practice, h.held, bad, offline));
+                auto all = installed(data);
+                all[i ? 14 : 3].parts[0].outfit = "c9";
+                bad = ids;
+                bad.outfits = OutfitBinding(all);
+                CHECK(!launch_practice(h.menus, Go::Practice, h.held, bad, offline));
+            } else {
+                CHECK(look.model.empty() && look.stock.empty() && look.fighter.empty());
+            }
+            auto changed = h.held;
+            changed.player[i].kind = occupied ? PadKind::None : PadKind::Pro;
+            CHECK(!launch_practice(h.menus, Go::Practice, changed, ids, offline));
+            changed.player[i].kind = PadKind(99);
+            CHECK(!launch_practice(h.menus, Go::Practice, changed, ids, offline));
+        }
+        for (const auto event : {Go::Stay, Go::Moved, Go::Game, Go::Replay})
+            CHECK(!launch_practice(h.menus, event, h.held, ids, offline));
+        for (const PracticeMode denied : {PracticeMode{Profile::Vanilla, true}, PracticeMode{Profile::Legacy},
+                PracticeMode{Profile::Legacy, true, true}, PracticeMode{Profile::Legacy, true, false, true},
+                PracticeMode{Profile::Legacy, true, false, false, true}})
+            CHECK(!launch_practice(h.menus, Go::Practice, h.held, ids, denied));
+        CHECK(h.menus.options().bind_players({}));
+        CHECK(h.menus.stage_screen().choose("arena", "legal"));
+        const auto again = start();
+        CHECK(again && again->settings == first->settings && again->outfits == first->outfits &&
+              again->stage.stage == 301 && again->stage.alternate == 7);
+        ids.stages.erase({"harbor", "alt1"});
+        CHECK(!start());
+        ids = bindings(data);
+        CHECK(h.finish(Outcome::NoContest) == Go::Moved && !start());
+    }
+    // A controller disappears on the very frame the other seat starts.
+    for (int missing : {0, 1}) {
+        caller::Content data;
+        caller::Host h(data);
+        for (auto key : {PAD_A, PAD_DOWN, PAD_A}) h.tap(key, 0);
+        h.tap(PAD_A, PAD_A);
+        h.tap(PAD_PLUS, 0);
+        h.held.player[missing] = {};
+        h.held.player[1 - missing].buttons = PAD_A;
+        const auto event = h.step();
+        CHECK(event == Go::Practice && h.menus.game().players[missing].confirmed);
+        CHECK(!launch_practice(h.menus, event, h.held, bindings(data), offline));
+    }
 }
 
 void singles_teams() {
@@ -943,6 +1026,8 @@ void session() {
     CHECK(!versus(h.menus, Go::Game, h.held, ids, base));
     CHECK(h.menus.options().bind_players({}));
     CHECK(h.menus.options().value(0, "a") == 0);
+    const auto drill = host::menu::launch_practice(h.menus, Go::Practice, h.held, ids, {Profile::Legacy, true});
+    CHECK(drill && drill->settings.remap(0, a).buttons == PAD_B && drill->settings.remap(1, a).buttons == PAD_A);
     CHECK(host::menu::local_pad(h.menus, 0, a).buttons == PAD_B);
     CHECK(host::menu::local_rumble(h.menus, 0, a));
     CHECK(local.sample(4, Phase::Commit, ignored) && ignored.buttons == PAD_B);
@@ -1020,6 +1105,7 @@ int main() {
     return run_cases("host menu", {{"main menu from device slots through screen layers", main_screen},
         {"two ports, readiness and ID binding", players},
         {"committed models and pictures through rematch", installed_pair},
+        {"offline practice seat, settings and stage binding", offline_practice},
         {"singles preset checks committed teams without changing local play", singles_teams},
         {"P2 disconnect and conflicting inputs", second_port},
         {"both device orders, reconnect deadline and restore", arrival_order},

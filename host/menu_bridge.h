@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Host boundary for a committed, two-controller Legacy versus launch. Feed
+// Host boundary for a committed, Legacy versus or offline practice launch. Feed
 // Menus::frame only once and pass its result and the same pads here. The host
 // owns the catalog bindings, session identity, build, content and seed.
 #pragma once
 #include "../game/presentation/preview.h"
 #include "../game/presentation/outfit_binding.h"
+#include "../game/presentation/practice_session.h"
 #include "../game/modes/singles.h"
 #include "../launcher/session_input.h"
+#include <array>
 #include <map>
 #include <optional>
 
@@ -67,6 +69,44 @@ public:
         return true;
     }
 };
+
+// Local only. A solo drill keeps the occupied port and has no second
+// fighter or network descriptor. Pass settings to PracticeSession::open
+// and raw pads to menu/frame. PracticeSession rechecks the live mode.
+struct PracticeLaunch {
+    Bindings::Stage stage;
+    std::array<std::optional<Bindings::Fighter>, presentation::PORTS> players;
+    presentation::MatchSettings settings;
+    presentation::OutfitPair outfits;
+};
+
+inline std::optional<PracticeLaunch> launch_practice(
+    const presentation::Menus& menus, presentation::Go event, const driver::Pads& raw,
+    const Bindings& ids, presentation::PracticeMode mode) {
+    if (!mode.allowed() || event != presentation::Go::Practice || menus.playing() != event) return {};
+    const auto settings = menus.match_settings();
+    if (!settings) return {};
+    const auto game = menus.game();
+    const auto stage = ids.stages.find({game.stage.stage, game.stage.variant});
+    if (stage == ids.stages.end()) return {};
+    const auto bound = ids.outfits.bind(game, *settings, true);
+    if (!bound.pair) return {};
+    PracticeLaunch result{stage->second, {}, *settings, *bound.pair};
+    for (int i = 0; i < presentation::PORTS; ++i) {
+        const auto kind = raw.player[i].kind;
+        const auto& look = result.outfits.seat(i);
+        if (kind > os::PadKind::GameCube || (kind != os::PadKind::None) != look.present) return {};
+        // A missing pad with a locked pick is a disconnect, not an empty seat.
+        if (!look.present) {
+            if (game.players[i].confirmed) return {};
+            continue;
+        }
+        const auto fighter = ids.fighters.find({look.fighter, look.outfit});
+        if (fighter == ids.fighters.end()) return {};
+        result.players[i] = fighter->second;
+    }
+    return result;
+}
 
 // Keep this local snapshot through results. Only the descriptor goes on the wire.
 // The renderer and loader use the same two committed choices as the simulation.
