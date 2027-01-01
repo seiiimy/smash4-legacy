@@ -139,6 +139,7 @@ class RuntimeAdapter {
         int direction = 0;
         int grab_facing = 0;
         bool redash_ready = false;
+        int redash_facing = 0; // zero for turn-only callbacks without ground physics
         Dacus dacus{};
         AirDodgeSlide dodge{};
         shield::Reaction guard{};
@@ -507,20 +508,30 @@ class RuntimeAdapter {
             c.turn[i].pending = false;
             c.buttons[i].consume_live(edges & cfg.grab_buttons);
         }
-        const bool redash = f.redash_ready && e.can_redash && !busy && !jump;
-        f.redash_ready = e.can_redash && !busy && (neutral || (redash && !side))
-                         && !jump && out.turn == Turn::None;
-        if (redash && flick && side == e.facing && out.turn == Turn::None)
-            out.turn = Turn::Foxtrot;
+        // Keep a neutral release on this fighter's uninterrupted Dash.
+        // A turn-only callback cannot arm a later physics transition.
+        const int redash_facing = e.ground_motion ? e.facing : 0;
+        const bool eligible = e.can_redash && connected && !busy && !jump &&
+                              !e.dash.dash_attack && out.turn == Turn::None &&
+                              (!e.ground_motion || e.ground_motion->action == ground::Action::Dash);
+        const bool armed = eligible && f.redash_ready && f.redash_facing == redash_facing;
+        f.redash_ready = eligible && (neutral || (armed && !side));
+        f.redash_facing = f.redash_ready ? redash_facing : 0;
+        const bool redash = armed && flick && side == e.facing;
+        if (redash && !e.ground_motion) out.turn = Turn::Foxtrot;
         if (out.turn == Turn::ReverseJump) c.buttons[i].consume_live(edges & cfg.jump_buttons);
         if (!busy && out.turn == Turn::None && e.eligible_press &&
             (!e.cancel || (*e.cancel != Cancel::DashAttackUpSmash &&
                            allow(c.switches, *e.cancel, e.state_age))))
             c.buttons[i].take(e.eligible_press, out.press);
         // Ordinary ground physics runs only after action interrupts have lost.
+        if (out.press.buttons) f.redash_ready = false;
         if (e.ground_motion && !busy && !jump && !e.dash.dash_attack &&
-            out.turn == Turn::None && !out.press.buttons)
-            out.ground_motion = ground::step(cfg.stats,*e.ground_motion,e.speed,main.x,e.facing);
+            out.turn == Turn::None && !out.press.buttons) {
+            out.ground_motion = ground::step(cfg.stats,*e.ground_motion,e.speed,main.x,e.facing,redash);
+            if (redash && out.ground_motion->transition == ground::Action::Dash)
+                out.turn = Turn::Foxtrot;
+        }
         // A combined fall callback must apply both axes or neither. Leave
         // older vertical-only callbacks unchanged.
         if (e.drift_limit && out.fall) {

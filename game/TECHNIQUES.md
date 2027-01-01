@@ -104,6 +104,20 @@ ordinary turn passes back to the fighter. For a foxtrot, `can_redash` must
 remain true from neutral through a fresh forward flick. Holding forward
 or dipping only into a tilt does not arm a second dash.
 
+For the grounded path supply a restored Dash snapshot throughout the
+window, including the neutral tick. Pass the fighter's actual tilt age,
+floor multiplier, speed and facing. A fresh forward flick of at least
+0.8 with tilt age below two can reenter Dash before the Run check.
+Apply the returned Dash transition even if the previous action was also
+Dash. Restart its animation and consume the tilt timer. Apply the entry
+impulse and acceleration exactly once. The accompanying Foxtrot turn
+labels that same transition. Without a ground snapshot the adapter only
+reports the turn and cannot arm a subsequent grounded transition.
+
+The opt-in parameter import alone does not provide a live Dash callback.
+The synthetic ground test uses ticks 13 through 15 as supplied windows,
+without assigning those windows to every fighter.
+
 Set each player's `grab_buttons` to their mapped grab mask. A fresh grab
 during `can_pivot_grab` can join a legal reversal or its follow-up. The
 adapter remembers the intended facing even after the caller updates the
