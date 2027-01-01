@@ -65,3 +65,13 @@ jobs:
           if ($LASTEXITCODE) { throw 'Decoder fixture failed' }
           python -B tests/os/video_group.py build/windows-os/video_group_check.exe
           if ($LASTEXITCODE) { throw 'Reordered pictures failed' }
+          $old = '499d2f337f4f8282b1eb8e1b6e532517dd642668'
+          git fetch --no-tags --depth=1 origin $old
+          if ($LASTEXITCODE -or (git rev-parse FETCH_HEAD) -ne $old) { throw 'Baseline mismatch' }
+          git restore --source=FETCH_HEAD --worktree -- runtime/os/misc.cpp
+          if ($LASTEXITCODE) { throw 'Baseline source missing' }
+          cmake --build build/windows-os --target video_check --parallel 2
+          if ($LASTEXITCODE) { throw 'Baseline build failed' }
+          python -B -c "import subprocess as s,sys;r=s.run([sys.executable,'-B','tests/os/video_fixture.py','build/windows-os/video_check.exe'],capture_output=True,text=True);print(r.stdout,r.stderr);sys.exit(0 if r.returncode and 'FAIL video: discarded PPS refresh from dependent picture' in r.stderr else 1)"
+          if ($LASTEXITCODE) { throw 'Expected baseline failure was absent' }
+          Write-Output 'PASS reproduced dependent parameter loss in baseline'
