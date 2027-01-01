@@ -331,16 +331,15 @@ def main(argv=None):
             fighters = manifest["fighters"]
             need(len(fighters) == len(order) and {row["name"] for row in fighters.values()} == set(order),
                  "--all", "incomplete roster")
-            lines, parts = ["s4-outfits-1"], ["s4-parts-1"]
+            listed = {}
             for code, row in sorted(fighters.items(), key=lambda item: order.index(item[1]["name"])):
                 need(set(row["outfits"]) == {f"c{i:02}" for i in range(outfits.LEAST)}, code, "incomplete outfits")
-                lines += [f"{code}\t{row['name']}\t{slot}" for slot in sorted(row["outfits"])]
-                # Both portraits are in one bundle. What each file was made for is its own record, not where it is.
-                parts += [f"{code}\t{slot}\t{kind}\t{files[part]['for']}\t{files[part]['sha256']}" for slot, files in sorted(row["outfits"].items())
-                          for kind, part in (("model", "costume"), ("select", "portrait"), ("stock", "stock"), ("results", "portrait"))]
+                listed[code] = {**row, "outfits": dict(sorted(row["outfits"].items()))}
+            # What each file was made for is its own record, not where it is.
+            slots, parts = roster.lists(listed)
             publish(manifest_path, json.dumps(manifest, indent=1).encode("utf-8"))
-            publish(parts_path, ("\n".join(parts) + "\n").encode("utf-8"))
-            publish(list_path, ("\n".join(lines) + "\n").encode("utf-8"))
+            publish(parts_path, roster.text("s4-parts-1", parts))
+            publish(list_path, roster.text("s4-outfits-1", slots))
     except (Invalid, roster.Invalid, OSError) as error:
         print(f"Cannot be used. {error}", file=sys.stderr)
         return 2

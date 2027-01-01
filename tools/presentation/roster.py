@@ -26,6 +26,8 @@ SOURCES = ("original", "permission", "license", "dump", "unclear")    # nothing 
 VIEWS = ("chr_00", "chr_11", "chr_12", "chr_13")                      # the portraits the game has for every single outfit
 VIEW = re.compile(r"(chrn?_\d\d)\.[A-Za-z0-9]{1,16}")                # some fighters have more, and chrn_ is only the name
 PORTRAITS = ("unchanged", "recolored", "repainted")                   # from the original art, never a new render
+KINDS = (("model", "costume"), ("select", "portrait"), ("stock", "stock"), ("results", "portrait"))    # both portraits are in one file
+COLORS = ("red", "blue", "green")
 
 
 def planned():
@@ -85,6 +87,54 @@ def portraits(path):
             return found, ""
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, zlib.error):
         return {}, "not a zip of pictures"
+
+
+def lists(fighters):
+    """outfits.txt and parts.txt, which the game's menus read, as rows in the order of the fighters and slots given."""
+    outfits = [(code, row["name"], slot) for code, row in fighters.items() for slot in row["outfits"]]
+    parts = [(code, slot, kind, files[part]["for"], files[part]["sha256"]) for code, row in fighters.items()
+             for slot, files in row["outfits"].items() for kind, part in KINDS if part in files]
+    return outfits, parts
+
+
+def text(name, rows):
+    return ("\n".join([name, *("\t".join(row) for row in rows)]) + "\n").encode("utf-8")
+
+
+def check_lists(doc, folder):
+    """Whether the lists beside the manifest say what it says. One that is not there is not checked."""
+    findings = []
+
+    def rows(file, name, columns):
+        path = folder / file
+        if not path.exists() and not path.is_symlink():
+            return None
+        try:
+            audit.check_file(path, file)
+            lines = path.read_text("utf-8").splitlines()
+        except (Invalid, OSError, UnicodeDecodeError):
+            lines = []
+        found = [tuple(line.split("\t")) for line in lines[1:]]
+        if lines[:1] != [name] or any(len(row) != columns for row in found):
+            findings.append(("list", file, "damaged"))
+            return None
+        return collections.Counter(found)
+
+    slots = {(code, slot) for code, row in doc["fighters"].items() for slot in row["outfits"]}
+    for file, name, own in zip(("outfits.txt", "parts.txt"), ("s4-outfits-1", "s4-parts-1"), lists(doc["fighters"])):
+        found = rows(file, name, len(own[0]) if own else 3)
+        if found is None:
+            continue
+        for row in sorted({(r[0], r[2] if file == "outfits.txt" else r[1]) for r in (found - collections.Counter(own)) + (collections.Counter(own) - found)}):
+            findings.append(("list", "/".join(row), f"{file} says something else"))
+    teams = rows("teams.txt", "s4-teams-1", 3) or {}
+    times = collections.Counter()
+    for (code, slot, color), n in teams.items():
+        times[code, slot] += n
+        if color not in COLORS or (code, slot) not in slots:
+            findings.append(("list", f"{code}/{slot}", "unknown slot or color in teams.txt"))
+    findings += [("list", "/".join(slot), "more than one team color") for slot, n in sorted(times.items()) if n > 1]
+    return findings
 
 
 def check(doc, catalog, content):
@@ -213,6 +263,7 @@ def main(argv=None):
         doc = manifest(args.manifest.read_bytes())
         catalog = audit.catalog(args.catalog.read_bytes())
         findings, counts = check(doc, catalog, args.content)
+        findings += check_lists(doc, args.manifest.parent)
     except Invalid as exc:
         print(json.dumps({"status": "unusable", "error": str(exc) if args.details else exc.problem}, indent=2))
         return 2

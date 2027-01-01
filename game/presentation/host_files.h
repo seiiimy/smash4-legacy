@@ -172,9 +172,12 @@ class FileCatalog final : public Catalog {
     // The bytes, if they are what the record says. Without a record: if the file was not touched since the list was read.
     std::optional<std::string> bytes(const std::string& id) const {
         const auto at = places.find(id);
-        if (at == places.end() || !same(at->second)) return {};
-        auto data = files::read(at->second.path, files::OUTFIT_LIMIT);
-        if (data.size() != at->second.size || (!at->second.digest.empty() && files::sha256(data) != at->second.digest)) return {};
+        if (at == places.end()) return {};
+        const auto& [path, size, time, digest] = at->second;
+        // With a record the right file is right again as soon as it is back, whatever its time says.
+        if (digest.empty() ? !same(at->second) : !look(path)) return {};
+        auto data = files::read(path, files::OUTFIT_LIMIT);
+        if (digest.empty() ? data.size() != size : files::sha256(data) != digest) return {};
         return data;
     }
     std::vector<Fighter> damaged(const char* what) {

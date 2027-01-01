@@ -58,6 +58,8 @@ The first lines are `s4-outfits-1`, `s4-parts-1` and `s4-teams-1`.
   edited or swapped for another one stops the launch and names the seat. `Menus` itself does not look at files. To call the
   match off, give `ended(Outcome::NoContest, pads)`. Both picks stay, and only that seat has to change its outfit. Do not
   open the menus again for it, as that resets both seats.
+- **Once the right file is back, `load()` takes it again**, in the same menus and without reading the lists. After a change to
+  `teams.txt` or `parts.txt`, call `fighters()` and make a new `OutfitBinding`. That leaves the picks alone.
 - **In an older folder** `load()` and `resolve()` can only tell that a file was touched since the list was read, by its size and
   time. What was swapped before that is not noticed.
 - **File IDs are not paths.** `Fx/c03/stock` says nothing about the PC. `resolve(id)` gives the path for the pictures of the

@@ -18,6 +18,9 @@ The output has counts only. `--details` adds the fighter and slot of every findi
 | 1 | Findings. All of them are reported, not just the first |
 | 2 | The manifest, catalog or folder cannot be used |
 
+It also compares the lists beside the manifest with it, if they are there: `outfits.txt`, `parts.txt` and `teams.txt`, which
+the menus read. See [HOST.md](HOST.md#installed-outfits).
+
 ## What goes in
 
 - **Content** is the folder of the [release audit](../../tests/release/README.md):
@@ -67,6 +70,7 @@ Unfinished work is fine. Leave out what does not exist yet and the check lists i
 | `duplicate` | The same file or portrait is used twice anywhere in the roster, or one fighter has two codes |
 | `mismatch` | A file was made for another slot, or a code or name belongs to another fighter |
 | `changed` | The file is not the one that was recorded |
+| `list` | `outfits.txt` or `parts.txt` is damaged or differs from the manifest, or `teams.txt` has an unknown slot or color, or a slot twice |
 | `provenance` | No record, an unknown or unclear source, or a portrait not based on the original art |
 | `catalog` | A fighter or slot is only in the catalog or only in the manifest |
 | `unlisted` | A file or folder that the manifest does not have |
