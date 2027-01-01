@@ -95,7 +95,7 @@ struct ReplayEntry {
 class Replays {
     ReplayStore* store = nullptr;                  // null unless a Legacy session is open
     std::string build, previous, previous_name;    // the last game, and its file once it has one
-    bool automatic = false;
+    bool automatic = false, retry_auto = false;
     std::vector<ReplayEntry> entries;
     int row = 0;
     std::optional<Recording> picked;
@@ -137,6 +137,9 @@ public:
         return true;
     }
     void autosave(bool on) { if (store) automatic = on; }
+    // Only a failed *write* has retryable bytes. Manual mode still keeps
+    // just the previous game and never forces a save when launching.
+    bool pending_autosave() const { return automatic && retry_auto; }
     // When a game ends. The build is filled in here. Without autosave it is kept until the next game ends.
     Kept finished(Recording game) {
         if (!store) return Kept::Nothing;
@@ -145,6 +148,7 @@ public:
         if (data.empty()) return Kept::Failed;     // the game before it can still be saved
         previous = std::move(data);
         previous_name.clear();
+        retry_auto = automatic;
         return automatic ? save_previous() : Kept::Memory;
     }
     // Any number of times: one game is one file. After a failure it can be tried again.
@@ -154,6 +158,7 @@ public:
         const auto name = next_name();
         if (name.empty() || !store->write(name, previous)) return Kept::Failed;
         previous_name = name;
+        retry_auto = false;
         return Kept::Saved;
     }
 

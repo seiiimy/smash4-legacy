@@ -17,8 +17,21 @@ using namespace std::chrono_literals;
 using mu_net::SessionDescriptor;
 using host::menu::versus;
 
+std::vector<InstalledOutfit> installed(const caller::Content& data) {
+    std::vector<InstalledOutfit> all;
+    for (const auto& f : data.fighters.list) for (const auto& o : f.outfits) {
+        InstalledOutfit slot{f.id, o, {}};
+        const std::string files[] = {o.costume, o.portrait, o.stock, f.id + "-" + o.id + "-results"};
+        for (int k = 0; k < PARTS; ++k)
+            slot.parts[k] = {f.id, o.id, PartKind(k), files[k]};
+        all.push_back(slot);
+    }
+    return all;
+}
+
 host::menu::Bindings bindings(const caller::Content& data) {
     host::menu::Bindings ids;
+    ids.outfits = OutfitBinding(installed(data));
     for (const auto& s : data.list) {
         const uint16_t stage = s.id == "arena" ? 511 : 301;
         ids.stages[{s.id, "legal"}] = {stage, 0};
@@ -250,6 +263,52 @@ void players() {
     CHECK(h.frame(0, PAD_A) == Go::Stay && !h.launch());
 }
 
+void installed_pair() {
+    Host h;
+    h.setup.friendlies = {Rotation::Same, false};
+    h.open();
+    h.select();
+    CHECK(h.frame(PAD_A) == Go::Game);
+    auto start = [&] { return host::menu::launch_versus(h.menus, h.event, h.raw, h.ids, h.base); };
+    const auto first = start();
+    CHECK(first.has_value());
+    if (!first) return;
+    const modes::SinglesStage allowed[] = {{first->descriptor.stage, first->descriptor.alt_stage}};
+    const auto reject = [&] {
+        CHECK(!start() && !h.launch());
+        CHECK(!host::menu::singles(h.menus, h.event, h.raw, h.ids, h.base, allowed));
+    };
+    for (int i = 0; i < PORTS; ++i) {
+        const auto& seat = first->outfits.seat(i);
+        const std::string key = i ? "beta-c0" : "alpha-c1";
+        CHECK(seat.present && seat.port == i && seat.model == key + "-costume" &&
+              seat.select == key + "-portrait" && seat.stock == key + "-stock" && seat.results == key + "-results");
+        CHECK(first->descriptor.players[i].character == (i ? 13 : 71) &&
+              first->descriptor.players[i].color == (i ? 40 : 41));
+        for (int k = 0; k < PARTS; ++k) {
+            auto all = installed(h.data);
+            auto& part = all[i ? 10 : 1].parts[k];
+            part.file.clear();
+            h.ids.outfits = OutfitBinding(all);
+            reject();
+            part.file = "other";
+            part.outfit = "c9";
+            h.ids.outfits = OutfitBinding(all);
+            reject();
+        }
+    }
+    h.ids.outfits = OutfitBinding({});
+    reject();
+    h.ids = bindings(h.data);
+    h.frame();
+    h.event = h.menus.ended(Outcome::Tie, h.raw);
+    CHECK(h.menus.place() == Place::Results && !start());
+    CHECK(h.ids.outfits.bind(h.menus).pair == first->outfits);
+    CHECK(h.frame(0, PAD_A) == Go::Game);
+    const auto again = start();
+    CHECK(again && again->outfits == first->outfits && bytes(again->descriptor) == bytes(first->descriptor));
+}
+
 void singles_teams() {
     std::vector<uint8_t> plain;
     for (int mask = 0; mask < 4; ++mask) for (bool glow : {false, true}) {
@@ -275,8 +334,13 @@ void singles_teams() {
         for (int port = 0; port < 2; ++port)
             CHECK(h.menus.fighters().set_team(port, mask ? Team::None : Team::Red, true));
         CHECK(preset().has_value() == (mask == 0));
-        const auto unchanged = h.launch();
-        CHECK(unchanged && bytes(*unchanged) == bytes(*local));
+        const auto unchanged = host::menu::launch_versus(h.menus, h.event, h.raw, h.ids, h.base);
+        CHECK(unchanged && bytes(unchanged->descriptor) == bytes(*local));
+        for (int port = 0; unchanged && port < PORTS; ++port) {
+            const auto& seat = unchanged->outfits.seat(port);
+            const bool team = mask & (1 << port);
+            CHECK(seat.team == (team ? Team::Blue : Team::None) && seat.glow == (team && glow));
+        }
     }
 }
 
@@ -955,6 +1019,7 @@ void seeded() {
 int main() {
     return run_cases("host menu", {{"main menu from device slots through screen layers", main_screen},
         {"two ports, readiness and ID binding", players},
+        {"committed models and pictures through rematch", installed_pair},
         {"singles preset checks committed teams without changing local play", singles_teams},
         {"P2 disconnect and conflicting inputs", second_port},
         {"both device orders, reconnect deadline and restore", arrival_order},

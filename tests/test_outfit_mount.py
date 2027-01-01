@@ -118,6 +118,30 @@ class Mount(unittest.TestCase):
                     write(folder / "code/cross_f.rpx", b"update" if bit == 2 else b"base")
             check(root, "missing" if not mask & 1 else "update" if mask & 2 else "base")
 
+    def test_separate_addon_index(self):
+        def check(expected):
+            archive = self.root / "game.wua"
+            run(sys.executable, "-B", HERE / "os/make_wua.py", self.game, archive, cwd=self.root)
+            for source in (archive, self.game):
+                with self.subTest(source=source.name, expected=expected):
+                    run(self.exe, "addons", source, expected, cwd=self.root)
+
+        title(self.game)
+        check("empty")
+        folder = self.game / "0005000c10144f00_v96"
+        write(folder / "code/app.xml",
+              b"<app><title_id>0005000c10144f00</title_id><title_version>0060</title_version></app>")
+        marker = folder / "content/001A/dummy_content.txt"
+        write(folder / "content/0010/dummy_content.txt", b"x")
+        write(marker, b"y" * 4096)
+        check("both")
+        for data in (b"", b"x" * 4097):
+            marker.write_bytes(data)
+            check("invalid")
+        marker.write_bytes(b"x")
+        write(marker.parent / "extra", b"x")
+        check("invalid")
+
     def test_freeze_precedence_and_stock_reopen(self):
         title(self.game)
         self.check_both("accept")

@@ -52,12 +52,16 @@ inline bool valid(const Parameters& p, const Snapshot& g) {
            p.walk_accel_base >= 0 && p.walk_accel_base < 10000;
 }
 
-inline Motion step(const Parameters& p, const Snapshot& g, float speed, float stick, int facing = 1) {
+inline Motion step(const Parameters& p, const Snapshot& g, float speed, float stick,
+                   int facing = 1, bool redash = false) {
     // NTSC 1.02 PlCo +3c/+40, +58/+5c/+60, +440. ftCo_Dash_Enter
     // consumes the tilt timer (guest resets to 0xfe on the transition).
     Motion out{};
     auto action = g.action;
-    if (g.check == Check::ForwardDash && stick * facing >= .8f && g.tilt_age < 2) {
+    // A resolver-approved fresh forward flick during Dash reaches
+    // ftCo_Dash_CheckInput before the ordinary transition to Run.
+    const bool enter = g.check == Check::ForwardDash || (redash && g.action == Action::Dash);
+    if (enter && stick * facing >= .8f && g.tilt_age < 2) {
         out.transition = action = Action::Dash;
         const float initial = facing * p.dash_initial_velocity;
         const float delta = speed * facing < 0 ? initial : initial - speed;

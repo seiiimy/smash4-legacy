@@ -19,6 +19,45 @@ taking turns would need more than two.
 - **In competition** no rotation or skip applies. The settings are only read, so they are still there afterwards.
 - **Vanilla** does nothing here.
 
+## Replay recovery between games
+
+Pass the finished recording to `Menus::ended` once. A failed automatic
+write leaves those bytes in memory. With rotation enabled, skip results
+then pauses on the results screen. The next fresh A press with both
+controllers present retries the save. A failed retry leaves the score,
+fighters and stage sequence unchanged. B still exits to fighter select.
+The next stage confirmation retries before drawing a random stage.
+Results and stage select show the pending write until it succeeds.
+
+X in Replays saves the same pending game. Switching to manual retention
+explicitly allows the next finish to replace the in-memory game. Exiting
+the application loses unsaved data. The standalone regression in
+`tests/presentation/friendly_retry.cpp` uses temporary in-memory storage.
+
+## Capturing a finished local match
+
+`host/friendly_capture.h` joins the confirmed input collector to
+`Menus::ended`. Construct one `host::menu::FriendlyCapture` per local
+Legacy `Go::Game` with the open menus, committed StageRun, canonical
+match settings and completed driver frame before the match. Check
+`ready()` before launch. The settings must describe the actual fighters,
+rules, content, initial clock and save identity needed for playback.
+
+Call `confirm` once per completed, committed step with the absolute
+post-step frame, exact quantized pads and hashes. Discard the capture
+on failure, desync or abort. Call `complete` once with the observed final
+outcome, corresponding confirmed frame and hashes, and current raw
+controllers. A missing return value indicates invalid completion. Keep
+the existing session and handle the error. Never substitute a tie.
+On success handle the returned `next` exactly as a menu event. Do not call
+`Menus::ended` again. A failed automatic write is reported separately
+and uses the retry flow above.
+
+`tests/presentation/friendly_capture.cpp` exercises this boundary with
+synthetic inputs. The real player still needs an authoritative title
+result, an active menu owner and a way to launch the next selected game.
+Neither exit nor reaching a requested frame count establishes a winner.
+
 ## Host hook needed
 
 | When | Call |

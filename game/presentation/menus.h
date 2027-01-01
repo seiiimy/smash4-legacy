@@ -5,6 +5,7 @@
 #include "options.h"
 #include "outfits.h"
 #include "replays.h"
+#include <memory>
 
 namespace presentation {
 enum class Place { Closed, Title, Main, Options, Replays, Fighters, Stages, Play, Results };
@@ -32,6 +33,14 @@ struct Matchup {
     StagePick stage;
 };
 
+// A new identity even on an instantaneous rematch on the same stage.
+// Local to this menu instance, never part of the descriptor or replay.
+struct FriendlyLaunch {
+    std::string build;
+    uint32_t seed;
+    Alternates alternates;
+};
+
 class Menus {
     StageCatalog* stage_source = nullptr;                   // null unless a Legacy session is open
     SessionSetup setup;
@@ -46,6 +55,7 @@ class Menus {
     bool stages_open = false, replaying = false, practicing = false;
     bool stage_open_failed = false;
     Matchup launched;
+    std::shared_ptr<const FriendlyLaunch> active_friendly;
     std::optional<MatchSettings> launched_settings;         // taken with it, and kept for its rematches
     Outcome result = Outcome::NoContest;                    // of the last versus game
 
@@ -74,6 +84,8 @@ class Menus {
     }
     Go play() {
         at = Place::Play;
+        if (!practicing && !setup.competitive)
+            active_friendly = std::make_shared<const FriendlyLaunch>(FriendlyLaunch{setup.build, setup.seed, setup.alternates});
         return practicing ? Go::Practice : Go::Game;
     }
     Go follow(Next next) {
@@ -146,10 +158,24 @@ class Menus {
         }
         return std::count(events.begin(), events.end(), Event::None) == PORTS ? Go::Stay : Go::Moved;
     }
-    Go stage_select(const MenuInput& input) {
+    // Never let the next friendly replace a retryable autosave. B still
+    // leaves, X in Replays still saves it, and disabling autosave explicitly
+    // returns to manual retention. No I/O on idle, held or disconnected frames.
+    bool waiting_for_replay() const {
+        return !setup.competitive && setup.friendlies.rotation != Rotation::Off &&
+               recordings.pending_autosave();
+    }
+    bool can_record_next() {
+        return !waiting_for_replay() || recordings.save_previous() == Kept::Saved;
+    }
+    Go stage_select(const MenuInput& input, uint32_t pressed) {
         // Refresh connections before consuming Confirm or advancing the random pool.
         // Stage buttons must never change the fighters' picks.
         if (!ready()) return to(Place::Fighters);
+        // Leaving results for fighter select must not sidestep retention.
+        // Check before stage selection consumes its own random draw.
+        if (!practicing && (pressed == MENU_CONFIRM || pressed == MENU_RANDOM) && !can_record_next())
+            return Go::Stay;
         const auto event = stages.tick(input);
         if (event == Event::Back) return to(Place::Fighters);
         if (event != Event::Confirm) return event == Event::None ? Go::Stay : Go::Moved;
@@ -191,8 +217,10 @@ public:
         case Place::Title: return title(pressed);
         case Place::Main: return main_menu(pressed);
         case Place::Fighters: return fighter_select(input, pressed);
-        case Place::Stages: return stage_select(input);
-        case Place::Results: return follow(friendlies.tick(input));
+        case Place::Stages: return stage_select(input, pressed);
+        case Place::Results:
+            if (friendlies.requests_game(input) && !can_record_next()) return Go::Stay;
+            return follow(friendlies.tick(input));
         case Place::Options: return options_frame(input);
         case Place::Replays:
             switch (recordings.tick(input)) {
@@ -212,9 +240,10 @@ public:
         connections(input);
         if (std::exchange(replaying, false)) return to(Place::Replays);
         if (practicing) return to(Place::Fighters);
+        active_friendly.reset();
         recordings.finished(std::move(recording));
         result = outcome;
-        return follow(friendlies.finished(outcome, input));
+        return follow(friendlies.finished(outcome, input, !waiting_for_replay()));
     }
 
     Place place() const { return at; }
@@ -239,6 +268,11 @@ public:
     OutfitSelect& fighters() { return outfits; }
     StageSelect& stage_screen() { return stages; }
     OptionsMenu& options() { return settings; }
+    // A callback retained by an old match must not end the current one.
+    const std::shared_ptr<const FriendlyLaunch>& friendly_launch() const { return active_friendly; }
+    bool replay_retry() const {
+        return (at == Place::Results || (at == Place::Stages && !practicing)) && waiting_for_replay();
+    }
     Replays& replays() { return recordings; }
     const Friendlies& after_game() const { return friendlies; }
     Outcome outcome() const { return result; }              // for the results. NoContest before the first game

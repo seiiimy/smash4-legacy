@@ -265,6 +265,25 @@ void hidden_stage() {
     const auto visible = now(h);
     CHECK(says(visible, "At arena") && find(visible, Sprite::Layer, "stage-select/thumb-lit"));
 }
+void failed_friendly() {
+    Content content;
+    auto setup = Host::named();
+    setup.friendlies = {Rotation::Same, true};
+    Host h(content, setup);
+    to_stages(h);
+    CHECK(h.tap(PAD_A, 0) == Go::Game);
+    content.full = true;
+    const auto warning = "Replay not saved. A retries before play.";
+    CHECK(h.finish(Outcome::Tie) == Go::Moved);
+    CHECK(says(now(h), warning) && fits(now(h)));
+    h.tap(PAD_B, 0);
+    CHECK(!preview(h.menus).replay_retry);
+    h.tap(PAD_PLUS, 0);
+    CHECK(says(now(h), warning) && fits(now(h)));
+    content.full = false;
+    CHECK(h.tap(PAD_A, 0) == Go::Game);
+    CHECK(!preview(h.menus).replay_retry && content.games.size() == 1);
+}
 void after_a_game() {
     struct Case { Outcome outcome; const char* text; int winner; };
     for (const auto& c : {Case{Outcome::PlayerOne, "AAA wins", 0}, {Outcome::PlayerTwo, "Player 2 wins", 1}, {Outcome::Tie, "Tie", -1}, {Outcome::NoContest, "No contest", -1}}) {
@@ -330,5 +349,5 @@ int main() {
     return run_cases("screen", {{"title and main menu", title_and_main}, {"practice availability", practice_availability},
         {"fighter select status", fighter_status_line}, {"missing stages", missing_stages},
         {"options", option_pages}, {"replays", replay_rows}, {"stage select", stage_grid}, {"hidden stage", hidden_stage},
-        {"results", after_a_game}, {"any frame", any_frame}});
+        {"results", after_a_game}, {"failed friendly save", failed_friendly}, {"any frame", any_frame}});
 }

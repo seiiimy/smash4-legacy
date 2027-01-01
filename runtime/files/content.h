@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -13,6 +14,13 @@ struct Node {
   uint32_t first, count;            // a folder's entries, sorted by name
   uint64_t offset, size;            // a file, in the unpacked archive
 };
+// Local source inventory only. Markers say nothing about purchases or access.
+// A supported US pair with no separate add-on has a valid, empty index.
+struct AddonIndex {
+  bool valid = false;
+  std::set<uint16_t> markers;
+};
+const AddonIndex& addons();                          // contents reset on close or another open
 bool open(const char* path, std::string& problem, bool probe_update_only = false,
           const char* partial_archives = nullptr, const char* legacy_outfits = nullptr);
 void close();

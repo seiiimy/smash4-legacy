@@ -4,6 +4,7 @@
 // owns the catalog bindings, session identity, build, content and seed.
 #pragma once
 #include "../game/presentation/preview.h"
+#include "../game/presentation/outfit_binding.h"
 #include "../game/modes/singles.h"
 #include "../launcher/session_input.h"
 #include <map>
@@ -18,6 +19,7 @@ struct Bindings {
     struct Stage { uint16_t stage; uint8_t alternate; };
     std::map<Choice, Fighter> fighters;
     std::map<Choice, Stage> stages;
+    presentation::OutfitBinding outfits{{}};
 };
 
 // Results retains the launched settings for a rematch, but its controls are
@@ -66,9 +68,16 @@ public:
     }
 };
 
+// Keep this local snapshot through results. Only the descriptor goes on the wire.
+// The renderer and loader use the same two committed choices as the simulation.
+struct VersusLaunch {
+    mu_net::SessionDescriptor descriptor;
+    presentation::OutfitPair outfits;
+};
+
 // No value means do not launch a Legacy match. Vanilla uses the host's stock
 // path. Local profile tags stay private and never replace public player names.
-inline std::optional<mu_net::SessionDescriptor> versus(
+inline std::optional<VersusLaunch> launch_versus(
     const presentation::Menus& menus, presentation::Go event, const driver::Pads& raw,
     const Bindings& ids, const mu_net::SessionDescriptor& base) {
     if (base.profile != presentation::Profile::Legacy || event != presentation::Go::Game ||
@@ -76,6 +85,10 @@ inline std::optional<mu_net::SessionDescriptor> versus(
     // Read the committed pick, never the stage cursor or a cached screen.
     const auto view = presentation::preview(menus);
     if (view.playing != event || !view.match) return {};
+    const auto settings = active_settings(menus);
+    if (!settings) return {};
+    const auto bound = ids.outfits.bind(menus.game(), *settings);
+    if (!bound.pair) return {};
     const auto& pick = *view.match;
     const auto stage = ids.stages.find({pick.stage.stage, pick.stage.variant});
     if (stage == ids.stages.end()) return {};
@@ -88,14 +101,25 @@ inline std::optional<mu_net::SessionDescriptor> versus(
         if (kind == os::PadKind::None || kind > os::PadKind::GameCube ||
             player.port != i || player.state != presentation::PlayerPanel::Ready ||
             !player.outfit.complete()) return {};
-        const auto fighter = ids.fighters.find({player.fighter, player.outfit.id});
+        const auto& look = bound.pair->seat(i);
+        if (!look.present || look.port != i || look.fighter != player.fighter ||
+            look.outfit != player.outfit.id || look.team != player.team || look.glow != player.glow) return {};
+        const auto fighter = ids.fighters.find({look.fighter, look.outfit});
         if (fighter == ids.fighters.end()) return {};
         result.players[i].character = fighter->second.character;
         result.players[i].color = fighter->second.color;
     }
-    const auto settings = active_settings(menus);
-    if (!settings || !settings->apply(result) || !mu_net::validate(result, nullptr)) return {};
-    return result;
+    if (!settings->apply(result) || !mu_net::validate(result, nullptr)) return {};
+    return VersusLaunch{result, *bound.pair};
+}
+
+// Descriptor-only users still validate both installed looks.
+inline std::optional<mu_net::SessionDescriptor> versus(
+    const presentation::Menus& menus, presentation::Go event, const driver::Pads& raw,
+    const Bindings& ids, const mu_net::SessionDescriptor& base) {
+    const auto launch = launch_versus(menus, event, raw, ids, base);
+    if (!launch) return {};
+    return launch->descriptor;
 }
 // Explicit selection only. Stock hosts use Singles::resolve directly without
 // loading Legacy menus. Never turn a rejected room into a default match.
@@ -103,12 +127,14 @@ inline std::optional<modes::Singles> singles(
     const presentation::Menus& menus, presentation::Go event, const driver::Pads& raw,
     const Bindings& ids, const mu_net::SessionDescriptor& base,
     std::span<const modes::SinglesStage> approved) {
-    const auto d = versus(menus,event,raw,ids,base);
-    if (!d) return {};
+    const auto launch = launch_versus(menus, event, raw, ids, base);
+    if (!launch) return {};
     // The singles invitation carries character and costume, but no team
     // assignment or glow. Reject a committed team pick before issuing it.
-    for (const auto& player : menus.game().players)
+    for (int i = 0; i < presentation::PORTS; ++i) {
+        const auto& player = launch->outfits.seat(i);
         if (player.team != presentation::Team::None || player.glow) return {};
-    return modes::Singles::resolve(*d,approved);
+    }
+    return modes::Singles::resolve(launch->descriptor, approved);
 }
 } // namespace host::menu

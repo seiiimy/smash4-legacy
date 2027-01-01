@@ -35,6 +35,28 @@ bool equals(const std::string& path, const std::string& expected) {
     return true;
 }
 
+bool addon_route(const char* game, const std::string& expected) {
+    std::string problem;
+    CHECK(content::open(game, problem));
+    CHECK(equals("code/cross_f.rpx", "update program"));
+    CHECK(lookup("content/0010/dummy_content.txt") < 0);
+    CHECK(lookup("content/001a/dummy_content.txt") < 0);
+    CHECK(content::addons().valid == (expected != "invalid"));
+    if (expected == "both") {
+        const std::set<uint16_t> ids{16, 26};
+        CHECK(content::addons().markers == ids);
+    } else {
+        CHECK(content::addons().markers.empty());
+    }
+    CHECK(!content::open(game, problem, true));
+    CHECK(!content::addons().valid && content::addons().markers.empty());
+    CHECK(content::open(game, problem));
+    CHECK(content::addons().valid == (expected != "invalid"));
+    content::close();
+    CHECK(!content::addons().valid && content::addons().markers.empty());
+    return true;
+}
+
 // Exercise the ordinary title path without an outfit pack (which has its own stricter checks).
 bool stock_route(const char* game, const std::string& expected) {
     std::string problem;
@@ -180,6 +202,7 @@ int main(int argc, char** argv) {
         return overlay(argv[2], argv[3], argv[4]) ? 0 : 1;
     if (argc != 4) return 2;
     const std::string mode = argv[1];
+    if (mode == "addons") return addon_route(argv[2], argv[3]) ? 0 : 1;
     if (mode == "stock") return stock_route(argv[2], argv[3]) ? 0 : 1;
     if (mode != "accept" && mode != "reject" && mode != "packed") return 2;
     return test(mode != "reject", argv[2], argv[3], mode == "packed") ? 0 : 1;

@@ -78,17 +78,23 @@ public:
         return true;
     }
     // Once per game, when it ends. A tie is a game like any other. A game that was called off does not count.
-    Next finished(Outcome outcome, const MenuInput& input) {
+    Next finished(Outcome outcome, const MenuInput& input, bool allow_skip = true) {
         if (pool.empty() || results) return Next::None;
         if (outcome == Outcome::Tie) ++tally.ties;
         if (outcome == Outcome::PlayerOne || outcome == Outcome::PlayerTwo) ++tally.wins[int(outcome)];
         // Holding B leaves an endless run. A missing controller stops it at the results.
         if (active.skip_results && active.rotation != Rotation::Off) {
             if (together(input.held, input) & MENU_CANCEL) return Next::Select;
-            if (everyone(input)) return again();
+            if (allow_skip && everyone(input)) return again();
         }
         results = true;
         return Next::Results;
+    }
+    // A failed save may defer a rematch. Do not consume a rotation draw
+    // while waiting for both players and a fresh, unambiguous confirm.
+    bool requests_game(const MenuInput& input) const {
+        return results && active.rotation != Rotation::Off && everyone(input) &&
+               together(input.pressed, input) == MENU_CONFIRM;
     }
     // Every menu frame while the results show. As on stage select, two different presses at once do nothing.
     Next tick(const MenuInput& input) {
@@ -98,8 +104,8 @@ public:
             results = false;
             return Next::Select;
         }
-        const bool ready = active.rotation == Rotation::Off || everyone(input);
-        return pressed == MENU_CONFIRM && ready ? again() : Next::None;
+        if (active.rotation == Rotation::Off && pressed == MENU_CONFIRM) return again();
+        return requests_game(input) ? again() : Next::None;
     }
     const StagePick& stage() const { return current; }    // of the game being played or about to start
     const Score& score() const { return tally; }
