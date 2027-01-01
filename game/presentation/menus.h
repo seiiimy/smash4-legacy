@@ -232,6 +232,18 @@ public:
         default: return Go::Stay;
         }
     }
+    // Synchronous host refusal before the game starts. Never call this
+    // from a delayed callback, or for a game that actually ran. Preserve
+    // both picks, any previous result and replay, and consume held inputs.
+    Go cancel_launch(const driver::Pads& raw) {
+        if (at != Place::Play || replaying) return Go::Stay;
+        pads = {};
+        connections(pads.read(raw));
+        active_friendly.reset();
+        launched = {};
+        launched_settings.reset();
+        return to(Place::Fighters);
+    }
     // Once, when what Go started is over. A recording is saved for a versus game only.
     Go ended(Outcome outcome, const driver::Pads& raw, Recording recording = {}) {
         if (at != Place::Play) return Go::Stay;

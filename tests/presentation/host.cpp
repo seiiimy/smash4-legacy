@@ -677,8 +677,7 @@ void part_gone_or_replaced() {
             CHECK(run.menus.match_settings() == settings && binding.bind(run.menus).pair == looks.pair);
 
             // The host calls the match off. Only the seat it names has to change anything.
-            run.menus.ended(Outcome::NoContest, run.held);
-            while (run.menus.place() != Place::Fighters) run.tap(PAD_B, 0);
+            CHECK(run.menus.cancel_launch(run.held) == Go::Moved && run.menus.place() == Place::Fighters);
             for (int i : {0, 1}) CHECK(select.view(i).confirmed);
             run.tap(me ? 0u : uint32_t(PAD_B), me ? uint32_t(PAD_B) : 0u);
             CHECK(select.view(1 - me).confirmed && select.choose(me, "Fx", "c03"));

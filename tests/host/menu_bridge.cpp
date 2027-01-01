@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The actual host port allocator, menus, option mapper and wire serializer.
 // Only device reports, content IDs and storage are synthetic.
-#include "../../host/menu_bridge.h"
+#include "../../host/menu_load.h"
+#include <filesystem>
+#include <random>
+#include <stdexcept>
 #include "../../game/presentation/screens.h"
 #include <cmath>
 #include "../../host/controller_input.h"
@@ -389,6 +392,140 @@ void offline_practice() {
         const auto event = h.step();
         CHECK(event == Go::Practice && h.menus.game().players[missing].confirmed);
         CHECK(!launch_practice(h.menus, event, h.held, bindings(data), offline));
+    }
+}
+
+// A tiny catalog of invented byte strings. Replace a stock icon while
+// preserving both size and mtime so a path/metadata-only check would pass.
+struct OutfitFolder {
+    std::filesystem::path root = std::filesystem::temp_directory_path() /
+        ("s4-menu-load-" + std::to_string(std::random_device{}()));
+    static std::string id(int port) { return port ? "beta" : "alpha"; }
+    std::filesystem::path slot(int port, const std::string& outfit) const {
+        return root / "review" / "fighters" / id(port) / outfit;
+    }
+    OutfitFolder() {
+        if (!std::filesystem::create_directory(root)) throw std::runtime_error("test folder unavailable");
+        std::string list = "s4-outfits-1\n", records = "s4-parts-1\n";
+        for (int i : {0, 1}) for (const std::string outfit : {"c0", "c1"}) {
+            const auto key = id(i) + "/" + outfit;
+            list += id(i) + "\tTest\t" + outfit + "\n";
+            const auto add = [&](const char* role, const char* part) {
+                records += id(i) + "\t" + outfit + "\t" + role + "\t" + key + "\t" +
+                           files::sha256(key + "/" + part) + "\n";
+            };
+            add("model", "costume");
+            add("select", "portrait");
+            add("results", "portrait");
+            add("stock", "stock");
+            const auto dir = slot(i, outfit);
+            CHECK(files::write(dir / "costume.zip", key + "/costume"));
+            CHECK(files::write(dir / "portrait.zip", key + "/portrait"));
+            CHECK(files::write(dir / "stock.nut", key + "/stock"));
+        }
+        CHECK(files::write(root / "outfits.txt", list) && files::write(root / "parts.txt", records));
+    }
+    ~OutfitFolder() { std::error_code ec; std::filesystem::remove_all(root, ec); }
+};
+
+void checked_files() {
+    enum Path { Versus, Rematch, Drill, Solo };
+    for (Path path : {Versus, Rematch, Drill, Solo}) for (int bad : {0, 1}) {
+        const bool practice = path == Drill || path == Solo;
+        const int other = 1 - bad;
+        OutfitFolder folder;
+        FileCatalog catalog(folder.root / "outfits.txt", folder.root / "profile");
+        Host h;
+        h.setup.friendlies = {Rotation::Same, true};
+        h.setup.names = {};
+        auto& m = h.menus;
+        CHECK(m.open({catalog, h.data, h.data, h.data}, h.setup));
+        h.ids.outfits = OutfitBinding(catalog.installed());
+        driver::Pads raw{{{PadKind::GameCube}, {PadKind::Pro}}};
+        if (path == Solo) raw.player[other] = {};
+        auto press = [&](uint32_t button) {
+            raw.player[bad].buttons = button;
+            const auto go = m.frame(raw);
+            raw.player[bad].buttons = 0;
+            m.frame(raw);
+            return go;
+        };
+        CHECK(m.frame(raw) == Go::Stay && m.cancel_launch(raw) == Go::Stay);
+        press(PAD_A);
+        if (practice) press(PAD_DOWN);
+        press(PAD_A);
+        CHECK(m.place() == Place::Fighters);
+        for (int i : {0, 1}) if (raw.player[i].kind != PadKind::None) {
+            CHECK(m.fighters().choose(i, OutfitFolder::id(i), "c0"));
+            raw.player[i].buttons = PAD_A;
+        }
+        m.frame(raw);
+        for (auto& p : raw.player) p.buttons = 0;
+        m.frame(raw);
+        auto start = [&] {
+            press(PAD_PLUS);
+            CHECK(m.place() == Place::Stages);
+            raw.player[bad].buttons = PAD_A;
+            return m.frame(raw);
+        };
+        auto event = start();
+        const PracticeMode mode{Profile::Legacy, true};
+        using host::menu::load_versus;
+        using host::menu::load_practice;
+        CHECK(event == (practice ? Go::Practice : Go::Game));
+        const auto pair = h.ids.outfits.bind(m);
+        CHECK(pair.pair.has_value());
+        if (!pair.pair) return;
+        const auto kept = pair.pair->seat(other);
+        const auto settings = m.match_settings();
+        if (path == Rematch) {
+            const auto first = load_versus(m, event, raw, h.ids, h.base, catalog);
+            CHECK(first.ready && first.ready->files.size() == 6 && first.ready->launch.outfits == *pair.pair);
+            const auto previous = m.friendly_launch();
+            event = m.ended(Outcome::PlayerOne, raw, {"", "rules", {raw}, 7});
+            CHECK(event == Go::Game && m.friendly_launch() && m.friendly_launch() != previous);
+            CHECK(h.data.games.size() == 1 && m.after_game().score().wins[0] == 1);
+        }
+        const auto score = m.after_game().score();
+        const auto games = h.data.games;
+        const auto stock = folder.slot(bad, "c0") / "stock.nut";
+        const auto time = std::filesystem::last_write_time(stock);
+        CHECK(files::write(stock, OutfitFolder::id(bad) + "/c1/stock"));
+        std::filesystem::last_write_time(stock, time);
+        CHECK(catalog.resolve(pair.pair->seat(bad).stock).has_value());
+        auto check_result = [&](const auto& result, bool retry) {
+            if (!retry) {
+                CHECK(!result.ready && result.port == bad);
+                return;
+            }
+            CHECK(result.ready && result.port == -1);
+            if (!result.ready) return;
+            const auto& loaded = *result.ready;
+            const auto& seat = loaded.launch.outfits.seat(bad);
+            CHECK(loaded.launch.outfits.seat(other) == kept && seat.outfit == "c1");
+            CHECK(loaded.files.size() == (path == Solo ? 3u : 6u));
+            CHECK(!loaded.files.contains(pair.pair->seat(bad).stock));
+            for (const auto& [id, data] : loaded.files) CHECK(data == id);
+            CHECK(loaded.files.contains(seat.model) && loaded.files.contains(seat.stock) &&
+                  loaded.files.contains(seat.select) && seat.select == seat.results);
+        };
+        auto load = [&](bool retry) {
+            if (practice) check_result(load_practice(m, event, raw, h.ids, mode, catalog), retry);
+            else check_result(load_versus(m, event, raw, h.ids, h.base, catalog), retry);
+        };
+        CHECK(!load_versus(m, Go::Stay, raw, h.ids, h.base, catalog).ready && m.playing() == event);
+        load(false);
+        CHECK(m.place() == Place::Fighters && !m.match_settings() && !m.friendly_launch());
+        CHECK(h.data.games == games && m.after_game().score() == score);
+        CHECK(m.cancel_launch(raw) == Go::Stay && m.frame(raw) == Go::Stay);
+        CHECK(m.fighters().view(bad).confirmed && m.fighters().view(other).confirmed == kept.present);
+        raw.player[bad].buttons = 0;
+        m.frame(raw);
+        press(PAD_X);
+        event = start();
+        CHECK(event == (practice ? Go::Practice : Go::Game) && m.match_settings() == settings);
+        load(true);
+        CHECK(m.playing() == event && h.data.games == games);
     }
 }
 
@@ -1014,6 +1151,7 @@ void session() {
     for (uint32_t key : {PAD_B, PAD_B, PAD_B, PAD_UP, PAD_A}) h.tap(key, 0);
     CHECK(h.menus.place() == Place::Replays);
     CHECK(h.tap(PAD_A, 0) == Go::Replay && h.replay.has_value() && !preview(h.menus).match);
+    CHECK(h.menus.cancel_launch(h.held) == Go::Stay && h.menus.playing() == Go::Replay);
     CHECK(!local.sample(0, Phase::Early, ignored));
     CHECK(!versus(h.menus, Go::Game, h.held, ids, base));
     CHECK(host::menu::local_pad(h.menus, 0, a).buttons == PAD_A);
@@ -1106,6 +1244,7 @@ int main() {
         {"two ports, readiness and ID binding", players},
         {"committed models and pictures through rematch", installed_pair},
         {"offline practice seat, settings and stage binding", offline_practice},
+        {"checked local files, cancellation and retry", checked_files},
         {"singles preset checks committed teams without changing local play", singles_teams},
         {"P2 disconnect and conflicting inputs", second_port},
         {"both device orders, reconnect deadline and restore", arrival_order},
