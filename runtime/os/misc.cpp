@@ -1076,6 +1076,72 @@ OS(H264DECClose) { video_phase(c, 0, "close", true); }
 static bool overlaps(uint32_t p, uint32_t n, uint32_t q, uint32_t size) {
   return uint64_t(p) + n > q && uint64_t(q) + size > p;
 }
+// The slice selects a PPS, which selects an SPS. Unused definitions can
+// occur between pictures. Keep offsets valid only until the current call
+// returns, so a rewind always sees the guest's own parameter sets.
+struct VideoSets {
+  struct Definition {
+    s4_video::Packet packet{};
+    uint32_t sequence = 0, width = 0, height = 0;
+  };
+  Definition sequence[32]{}, picture[256]{};
+};
+
+struct VideoUnit {
+  uint32_t type = 0, pps = 0, after_aud = 0, after_sps = 0;
+
+  bool read(Context& c, uint32_t p, uint32_t n, VideoSets& sets) {
+    const auto* bytes = ppc::span(p, n, false);
+    uint32_t start = 0, header = 0;
+    bool first_nal = true;
+    auto consume = [&](uint32_t end) {
+      if (header + 1 >= end || (bytes[header] & 0x80)) return false;
+      const auto kind = bytes[header] & 31;
+      Stream bits{c, p + header + 1, p + end};
+      if (kind == 9) {
+        if (!first_nal) return false;
+        after_aud = after_sps = end;
+      } else if (kind == 7 || kind == 8) {
+        if (type) return false;
+        VideoSets::Definition def{{bytes + start, end - start}};
+        if (kind == 7) {
+          if (!picture_size(bits, def.width, def.height)) return false;
+          bits.bits(24);
+          const auto id = bits.number();
+          if (!bits.valid || id >= 32) return false;
+          sets.sequence[id] = def;
+          after_sps = end;
+        } else {
+          const auto id = bits.number();
+          def.sequence = bits.number();
+          if (!bits.valid || id >= 256 || def.sequence >= 32) return false;
+          sets.picture[id] = def;
+        }
+      } else if (kind == 1 || kind == 5) {
+        const auto first = bits.number(), slice = bits.number(), id = bits.number();
+        if (!bits.valid || slice > 9 || id >= 256) return false;
+        if (type && (!first || type != uint32_t(kind) || id != pps)) return false;
+        type = kind;
+        pps = id;
+      }
+      return true;
+    };
+    for (uint32_t i = 2; i < n; ++i) {
+      if (bytes[i] != 1 || bytes[i - 1] || bytes[i - 2]) continue;
+      const uint32_t at = i >= 3 && !bytes[i - 3] ? i - 3 : i - 2;
+      if (header) {
+        if (!consume(at)) return false;
+        first_nal = false;
+      } else {
+        for (uint32_t j = 0; j < at; ++j) if (bytes[j]) return false;
+      }
+      start = at;
+      header = i + 1;
+    }
+    return header && consume(n) && type;
+  }
+};
+
 // One Annex B access unit per call. Rebuild the decoder from the last
 // self-contained IDR. Replaying a discarded branch must never leave the
 // native codec holding later reference frames. Limit the replay cost.
@@ -1086,61 +1152,62 @@ static uint32_t video_picture(Context& c, uint32_t w, uint32_t fb) {
   if (!video_range(p, n) || overlaps(p, n, w, room)) return H_BAD_PARAM;
   if (uint64_t(n) + 4 > room - H_HEADER) return H_NO_SPACE;
   const auto* data = ppc::span(p, n, false);
-  bool idr = false, sps = false, pps = false, slice = false;
-  uint32_t insert_at = n;
+  VideoSets current;
+  VideoUnit unit;
+  if (!unit.read(c, p, n, current)) return H_BAD_STREAM;
+  const bool idr = unit.type == 5;
   uint32_t width = rd32(w + 44), height = rd32(w + 48);
-  for (uint32_t i = 2; i + 1 < n; ++i) {
-    if (data[i] != 1 || data[i - 1] || data[i - 2]) continue;
-    const uint8_t type = data[i + 1] & 31;
-    if (data[i + 1] & 0x80) return H_BAD_STREAM;
-    // Keep any leading access unit delimiter and incoming SPS ahead
-    // of the parameter sets inserted from guest history.
-    if (type != 9 && insert_at == n)
-      insert_at = i >= 3 && !data[i - 3] ? i - 3 : i - 2;
-    if (type == 7) {
-      if (!picture_size(Stream{c, p + i + 2, p + n}, width, height)) return H_BAD_STREAM;
-      sps = true;
-      insert_at = n;
-    }
-    if (type == 8) pps = true;
-    if (type == 5) idr = true;
-    if (type == 1 || type == 5) slice = true;
-  }
-  // Later IDR pictures in an Annex B stream may reuse the parameter
-  // sets from the opening access unit. Copy only those NALs from the
-  // saved guest history, never a prior picture or a host decoder.
   std::vector<uint8_t> restart;
   const auto prior = rd32(w + 40);
-  if (idr && !(sps && pps)) {
-    if (prior < 4 || prior > room - H_HEADER || insert_at == n) return H_BAD_STREAM;
-    restart.insert(restart.end(), data, data + insert_at);
-    const auto length = rd32(w + H_HEADER);
-    if (length > prior - 4) return H_BAD_STREAM;
-    const auto* first = ppc::span(w + H_HEADER + 4, length, false);
-    uint32_t start = 0;
-    bool copy = false, found_idr = false, saved_sps = false, saved_pps = false;
-    for (uint32_t i = 2; i + 1 < length; ++i) {
-      if (first[i] != 1 || first[i - 1] || first[i - 2]) continue;
-      const uint32_t at = i >= 3 && !first[i - 3] ? i - 3 : i - 2;
-      if (first[i + 1] & 0x80) return H_BAD_STREAM;
-      if (copy) {
-        if (restart.size() - insert_at + (at - start) > room - H_HEADER - 4 - n) return H_NO_SPACE;
-        restart.insert(restart.end(), first + start, first + at);
+  if (idr) {
+    const auto& incoming = current.picture[unit.pps];
+    const bool missing_pps = !incoming.packet.length;
+    const bool recover = missing_pps || !current.sequence[incoming.sequence].packet.length;
+    VideoSets saved;
+    if (recover) {
+      if (prior < 4 || prior > room - H_HEADER) return H_BAD_STREAM;
+      uint32_t count = 0;
+      for (uint32_t pos = 0; pos < prior;) {
+        if (prior - pos < 4 || ++count > 256) return H_BAD_STREAM;
+        const auto length = rd32(w + H_HEADER + pos);
+        pos += 4;
+        if (!length || length > prior - pos) return H_BAD_STREAM;
+        VideoUnit old;
+        if (!old.read(c, w + H_HEADER + pos, length, saved) ||
+            old.type != (count == 1 ? 5u : 1u)) return H_BAD_STREAM;
+        const auto& active = saved.picture[old.pps];
+        if (!active.packet.length || !saved.sequence[active.sequence].packet.length)
+          return H_BAD_STREAM;
+        pos += length;
       }
-      const auto type = first[i + 1] & 31;
-      if (type == 1 || type == 5) { found_idr = type == 5; break; }
-      copy = (type == 7 && !sps) || (type == 8 && !pps);
-      if (type == 7) saved_sps = true;
-      if (type == 8) saved_pps = true;
-      start = at;
     }
-    if (!found_idr || !saved_sps || !saved_pps) return H_BAD_STREAM;
-    restart.insert(restart.end(), data + insert_at, data + n);
-    data = restart.data();
-    n = uint32_t(restart.size());
+    const auto& picture = missing_pps ? saved.picture[unit.pps] : incoming;
+    if (!picture.packet.length) return H_BAD_STREAM;
+    const auto& supplied = current.sequence[picture.sequence];
+    const bool missing_sps = !supplied.packet.length;
+    const auto& sequence = missing_sps ? saved.sequence[picture.sequence] : supplied;
+    if (!sequence.packet.length) return H_BAD_STREAM;
+    width = sequence.width;
+    height = sequence.height;
+    if (recover) {
+      const auto extra = (missing_sps ? sequence.packet.length : 0u) +
+                         (missing_pps ? picture.packet.length : 0u);
+      if (extra > room - H_HEADER - 4 - n) return H_NO_SPACE;
+      const auto at = missing_sps ? unit.after_aud : unit.after_sps;
+      restart.reserve(n + extra);
+      restart.insert(restart.end(), data, data + at);
+      auto append = [&](s4_video::Packet set) {
+        restart.insert(restart.end(), set.bytes, set.bytes + set.length);
+      };
+      if (missing_sps) append(sequence.packet);
+      if (missing_pps) append(picture.packet);
+      restart.insert(restart.end(), data + at, data + n);
+      data = restart.data();
+      n = uint32_t(restart.size());
+    }
   }
   const uint32_t used = idr ? 0 : prior;
-  if (!slice || (!used && !idr) || !width || !height || width > 2800 || height > 1408) return H_BAD_STREAM;
+  if ((!used && !idr) || !width || !height || width > 2800 || height > 1408) return H_BAD_STREAM;
   if (used > room - H_HEADER - n - 4) return H_NO_SPACE;
   const uint32_t pitch = (width + 255) & ~255u, rows = height + height / 2;
   if (!video_range(fb, pitch * rows) || overlaps(fb, pitch * rows, w, room) ||

@@ -81,6 +81,51 @@ Bytes partial_idr(const Bytes& opening, const Bytes& bare, uint8_t keep) {
     return {};
 }
 
+// Duplicate the synthetic ID 0 pair as ID 1 without changing its syntax
+// or dimensions. Work on the RBSP so emulation prevention and end padding
+// remain correct when ue(0) = 1 grows to ue(1) = 010.
+Bytes alternate_set(const Bytes& parameter, bool sequence) {
+    const size_t header = parameter.at(2) == 1 ? 3 : 4;
+    check((parameter.at(header) & 31) == (sequence ? 7 : 8), "parameter NAL type");
+    Bytes out(parameter.begin(), parameter.begin() + header + 1), bits;
+    unsigned zeros = 0;
+    for (size_t i = header + 1; i < parameter.size(); ++i) {
+        const auto byte = parameter[i];
+        if (zeros >= 2 && byte == 3) { zeros = 0; continue; }
+        for (int j = 7; j >= 0; --j) bits.push_back((byte >> j) & 1);
+        zeros = byte ? 0 : zeros + 1;
+    }
+    while (!bits.empty() && !bits.back()) bits.pop_back(); // keep rbsp_stop_one_bit
+    const size_t first = sequence ? 24 : 0;
+    const size_t count = sequence ? 1 : 2; // PPS and its referenced SPS
+    check(bits.size() > first + count, "short parameter RBSP");
+    for (size_t i = 0; i < count; ++i) {
+        const auto pos = first + i * 3;
+        check(bits.at(pos) == 1, "fixture must start with parameter ID zero");
+        bits[pos] = 0;
+        bits.insert(bits.begin() + pos + 1, {1, 0});
+    }
+    while (bits.size() % 8) bits.push_back(0);
+    zeros = 0;
+    for (size_t i = 0; i < bits.size(); i += 8) {
+        uint8_t byte = 0;
+        for (size_t j = 0; j < 8; ++j) byte = uint8_t((byte << 1) | bits[i + j]);
+        if (zeros >= 2 && byte <= 3) { out.push_back(3); zeros = 0; }
+        out.push_back(byte);
+        zeros = byte ? 0 : zeros + 1;
+    }
+    return out;
+}
+
+void reject_picture(const Bytes& packet, const char* reason) {
+    upload(packet);
+    check(!invoke("H264DECSetBitstream", {work, input, uint32_t(packet.size())}), "queue order check");
+    const auto before = state::hash_memory();
+    const auto callbacks = os::rd32(vars + 0x28);
+    check(invoke("H264DECExecute", {work, pixels}) == stream_error &&
+          os::rd32(vars + 0x28) == callbacks && state::hash_memory() == before, reason);
+}
+
 // Cross the old 256-packet limit with alternating dependent pictures.
 // Periodic flushes must drop queued input without losing the reference.
 void play_groups(bool skip, const std::array<Bytes, 3>& keys,
@@ -256,5 +301,85 @@ int main(int argc, char** argv) {
     check(state::load(101), "rewind over multiple IDRs");
     play_groups(true, keys, b, x, y);
     check(state::hash_memory() == final, "long replay differs");
+    // A dependent picture refreshes the same PPS ID. Change only
+    // nal_ref_idc between two legal nonzero values to distinguish the
+    // two definitions without changing the FFmpeg reference pixels.
+    check(state::load(101), "restore before parameter refresh");
+    auto refreshed = partial_idr(a, {}, 8);
+    refreshed.erase(refreshed.begin(), refreshed.begin() + 6); // omit the synthetic AUD
+    const size_t header = refreshed.at(2) == 1 ? 3 : 4;
+    check((refreshed.at(header) & 31) == 8, "PPS header");
+    refreshed[header] = refreshed[header] == 0x68 ? 0x48 : 0x68;
+    auto dependent = b;
+    size_t slice = 2;
+    while (slice + 1 < b.size() && (b[slice] != 1 || b[slice - 1] || b[slice - 2] ||
+                                   (b[slice + 1] & 31) != 1)) ++slice;
+    check(slice + 1 < b.size(), "dependent slice");
+    const size_t offset = slice >= 3 && !b[slice - 3] ? slice - 3 : slice - 2;
+    dependent.insert(dependent.begin() + offset, refreshed.begin(), refreshed.end());
+    sample(dependent, y, 3);
+    state::save(102);
+    sample(keys[1], x, 4); // IDR with SPS only
+    const auto packet = uint32_t(keys[1].size() + refreshed.size());
+    check(os::rd32(work + 40) == 4 + packet && os::rd32(work + 0x100) == packet,
+          "expected one updated packet");
+    const auto* updated = ppc::span(work + 0x104, packet, false);
+    check(!std::memcmp(updated + keys[1].size() - bare.size(), refreshed.data(), refreshed.size()),
+          "discarded PPS refresh from dependent picture");
+    check(state::load(102), "restore refreshed history");
+    const auto second_length = work + 0x104 + os::rd32(work + 0x100);
+    os::wr32(second_length, os::rd32(work + 40));
+    upload(keys[1]);
+    check(!invoke("H264DECSetBitstream", {work, input, uint32_t(keys[1].size())}), "queue partial IDR");
+    const auto invalid = state::hash_memory();
+    check(invoke("H264DECExecute", {work, pixels}) == stream_error && state::hash_memory() == invalid,
+          "malformed dependent packet accepted during restart");
+    // A second access unit, a late header or a new delimiter after the
+    // first slice must not be silently hidden by a successful first frame.
+    const std::array<Bytes, 3> suffixes{refreshed, bare, Bytes{0, 0, 0, 1, 9, 0xf0}};
+    for (const auto& suffix : suffixes) {
+        check(state::load(102), "restore saved order check");
+        const auto used = os::rd32(work + 40);
+        const auto added = uint32_t(suffix.size());
+        check(used + added <= room - 0x100, "fixture history capacity");
+        std::memcpy(ppc::span(work + 0x100 + used, added, true), suffix.data(), added);
+        os::wr32(work + 40, used + added);
+        os::wr32(second_length, os::rd32(second_length) + added);
+        reject_picture(bare, "ignored invalid NAL order in saved P packet");
+    }
+    for (const auto& suffix : suffixes) {
+        check(state::load(101), "restore incoming order check");
+        auto invalid_order = b;
+        invalid_order.insert(invalid_order.end(), suffix.begin(), suffix.end());
+        reject_picture(invalid_order, "ignored invalid NAL order in incoming P packet");
+    }
+
+    check(state::load(101), "restore before prefix check");
+    auto prefixed = b;
+    prefixed.insert(prefixed.begin(), {0, 0});
+    prefixed[0] = 0x7f;
+    reject_picture(prefixed, "nonzero junk before start code");
+    prefixed[0] = 0;
+    sample(prefixed, y, 3);
+
+    // P still references 0. A later, unused ID 1 pair must not replace the
+    // latest ID 0 PPS refresh when the next IDR requests ID 0 again.
+    check(state::load(101), "restore before advertising ID 1");
+    auto sequence = partial_idr(a, {}, 7);
+    sequence.erase(sequence.begin(), sequence.begin() + 6);
+    auto unused = alternate_set(sequence, true);
+    const auto alternate = alternate_set(refreshed, false);
+    unused.insert(unused.end(), alternate.begin(), alternate.end());
+    auto advertised = dependent;
+    advertised.insert(advertised.begin() + offset + refreshed.size(), unused.begin(), unused.end());
+    sample(advertised, y, 3);
+    sample(bare, x, 4);
+    auto wanted = sequence;
+    wanted.insert(wanted.end(), refreshed.begin(), refreshed.end());
+    wanted.insert(wanted.end(), bare.begin(), bare.end());
+    check(os::rd32(work + 40) == 4 + wanted.size() && os::rd32(work + 0x100) == wanted.size() &&
+          !std::memcmp(ppc::span(work + 0x104, uint32_t(wanted.size()), false), wanted.data(), wanted.size()),
+          "unused pair displaced the requested refreshed pair");
+    sample(b, y, 5);
     std::printf("PASS %d checks. Split inflate, synthetic IDR and P, independent NV12, rollback and guest callbacks\n", checks);
 }
