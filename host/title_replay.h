@@ -161,9 +161,11 @@ inline std::string settings(const Start& start, const os::Options& o, uint64_t c
     // A shared parameter file must not make two different rules compatible.
     if (!o.valid_landing() || bool(o.legacy_dash) != start.movement_sum.has_value()) return {};
     const unsigned movement = o.legacy_run ? 2u : unsigned(o.legacy_dash != nullptr);
+    // Bit 8 distinguishes the calibrated guest height conversion. Without
+    // it an older recording could accept the same file and launch differently.
     add(movement | (o.legacy_walk ? 4u : 0u) | (o.legacy_traction ? 8u : 0u) |
         (o.legacy_air_drift ? 16u : 0u) | (o.legacy_fall_speed ? 32u : 0u) |
-        (o.legacy_gravity ? 64u : 0u) | (o.legacy_jump_momentum ? 128u : 0u));
+        (o.legacy_gravity ? (64u | 256u) : 0u) | (o.legacy_jump_momentum ? 128u : 0u));
     if (start.movement_sum) add(*start.movement_sum);
     add(start.windows.has_value());
     if (start.windows) for (auto n : *start.windows) add(n);

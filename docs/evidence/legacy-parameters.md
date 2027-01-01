@@ -31,9 +31,14 @@ with the four ground and startup controls there are 256 selections.
   selected table. Field 26 and the input rules stay unchanged.
 * `--legacy-gravity yes` changes gravity in field 24 and both ground jump
   heights in fields 17 and 18. For each positive reference launch speed
-  `v` and reference gravity `g`, store `(v + g/2)^2 / (2*g)` using binary64
-  intermediates and one binary32 rounding. This inverts the observed
-  first-airborne-step model `sqrt(2*g*h) - g/2`. The native aerial jump
+  `v` and reference gravity `g`, compute `(v + g/2)^2 / (2*g)` using binary64
+  intermediates and round to binary32. Check the resulting launch with
+  the guest reciprocal square root estimate, refinement and first gravity
+  step. If the launch misses the target, try the adjacent lower height
+  and then the adjacent higher one. Accept a change only for an exact
+  velocity match that preserves the order of full and short heights.
+  Recordings made with the older gravity conversion use a different
+  replay tag. Other movement tags stay unchanged. The native aerial jump
   height in field 19 remains untouched. Gravity can still affect other
   actions. The startup switch controls the squat count independently.
 

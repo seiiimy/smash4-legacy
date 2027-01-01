@@ -3,6 +3,11 @@
 // mutate the source files or keep pointers into a decoder's output.
 #pragma once
 #include "auto_landing.h"
+#include "../ppc/ppc.h"
+#include <cfenv>
+#include <cmath>
+#include <limits>
+#include <optional>
 #include "../../game/parameters.h"
 #include <filesystem>
 #include <fstream>
@@ -18,6 +23,48 @@ struct Selection {
   bool jump = false, run = false, walk = false, traction = false;
   bool air_drift = false, fall_speed = false, gravity = false, jump_momentum = false;
 };
+
+namespace vertical {
+// Model the guest's estimate, single Newton step and adjacent-root check.
+// Each named float is rounded to binary32. Only the two explicit multiply-
+// adds fuse. Keep the runtime's strict floating-point build settings.
+inline std::optional<float> launch(float height, float gravity) {
+  if (!(height > 0 && height < 10000 && gravity > 0 && gravity < 1) ||
+      !std::isnormal(height) || !std::isnormal(gravity * .5f)) return {};
+  const double ratio = (2.0 * height) / gravity;
+  // Leave headroom for the product of the two adjacent root estimates.
+  if (!(ratio >= std::numeric_limits<float>::min() &&
+        ratio <= std::numeric_limits<float>::max() * .5)) return {};
+  const float q = float(ratio);
+  const float y = float(ppc::frsqrte(q));
+  const float half = (y * q) * .5f;
+  const float factor = std::fma(-y, half, 1.5f);
+  const float refined = y * factor;
+  const float lower = q * refined;
+  const float upper = std::nextafter(lower, std::numeric_limits<float>::infinity());
+  const float product = lower * upper;
+  const float root = product < q ? upper : lower;
+  const float speed = std::fma(root, gravity, gravity * .5f);
+  const float result = speed - gravity;
+  if (!(result > 0) || !std::isnormal(result)) return {};
+  return result;
+}
+
+// Preserve a working center even if an adjacent word is equally good.
+// A miss never justifies an approximate correction or a wider search.
+inline float correct(float center, float gravity, float target) {
+  if (!(target > 0 && target < 10000) || !std::isnormal(target) ||
+      !std::numeric_limits<float>::is_iec559 || !std::numeric_limits<double>::is_iec559 ||
+      std::fegetround() != FE_TONEAREST) return center;
+  const auto current = launch(center, gravity);
+  if (!current || *current == target) return center;
+  for (const float direction : {0.f, std::numeric_limits<float>::infinity()}) {
+    const float adjacent = std::nextafter(center, direction);
+    if (launch(adjacent, gravity) == target) return adjacent;
+  }
+  return center;
+}
+} // namespace vertical
 
 class Rule {
   // Join tools/melee_stats.py codes to the *fighter kind* from
@@ -135,7 +182,7 @@ public:
       }
       if (options.gravity) {
         // The two native fields are heights. Match the first airborne
-        // velocity v = sqrt(2*g*h) - g/2, rounding each height only once.
+        // velocity v = sqrt(2*g*h) - g/2, then test guest rounding.
         const double g = stats->gravity;
         if (!(g > 0 && g < 1 && stats->jump_v_initial_velocity > stats->hop_v_initial_velocity)) return false;
         const auto height = [g](double velocity) {
@@ -145,8 +192,13 @@ public:
         const double high = height(stats->jump_v_initial_velocity);
         const double low = height(stats->hop_v_initial_velocity);
         if (!(high < 10000 && float(high) > float(low) && float(low) > 0)) return false;
-        next.vertical[owner.kind] = {std::bit_cast<uint32_t>(float(high)),
-                                     std::bit_cast<uint32_t>(float(low)),
+        const float full = os::legacy_dash::vertical::correct(float(high), stats->gravity,
+                                                              stats->jump_v_initial_velocity);
+        const float hop = os::legacy_dash::vertical::correct(float(low), stats->gravity,
+                                                             stats->hop_v_initial_velocity);
+        // Never merge or invert two distinct, already validated heights.
+        next.vertical[owner.kind] = {std::bit_cast<uint32_t>(full > hop ? full : float(high)),
+                                     std::bit_cast<uint32_t>(full > hop ? hop : float(low)),
                                      std::bit_cast<uint32_t>(stats->gravity)};
       }
       if (options.run) {

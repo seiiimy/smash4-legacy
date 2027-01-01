@@ -329,6 +329,19 @@ void incompatible() {
     file::number(legacy,file::sum(consumed,consumed.size()),8);
     compatible.replace(compatible.size()-7*8,8,legacy);
     assert(without_run == compatible);
+    auto gravity = o;
+    gravity.legacy_gravity = true;
+    auto tagged = [&](unsigned bits) {
+        auto expected = original;
+        std::string fields;
+        file::number(fields, bits, 8);
+        file::number(fields, file::sum(consumed,consumed.size()), 8);
+        expected.replace(expected.size()-7*8,8,fields);
+        return expected;
+    };
+    const auto vertical = settings(imported,gravity,1);
+    assert(vertical == tagged(1 | 64 | 256));
+    assert(vertical != tagged(1 | 64)); // pre-calibration recording
     std::ofstream(o.legacy_dash,std::ios::binary) << replacement;
     assert(settings(imported,o,1) == without_run);
     auto next_boot = start;
