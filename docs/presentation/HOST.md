@@ -38,20 +38,31 @@ if (menus.place() == Place::Fighters) draw(fighter_status(preview(menus)));     
 menus.open({fighters, stages, options, replays}, setup);    // reads the lists
 const OutfitBinding binding(fighters.installed());          // right after it, from the same reading
 
-const auto looks = binding.bind(menus);                     // when a match starts, next to match_settings()
-if (looks.pair) load(fighters.resolve(looks.pair->seat(port).model));
+// Go::Game or Go::Practice, and again for a rematch that loads its files again
+const auto looks = binding.bind(menus);                     // next to match_settings()
+if (!looks.pair) return call_off(looks.port);
+const auto loaded = fighters.load(*looks.pair);
+if (loaded.port >= 0) return call_off(loaded.port);         // that seat has to choose again
+start(loaded.files.at(looks.pair->seat(port).model));       // the bytes, by file ID
 ```
 
 | Beside `review/` | Each row, between tabs | Without it |
 |---|---|---|
 | `outfits.txt` | `Fx`, `Fox`, `c03` | No outfits |
-| `parts.txt`, from `recolor.py --all` | `Fx`, `c03`, `model`, `Fx/c03`. Also `select`, `stock` and `results`. The last column is the slot the file was made for | An older folder. A file's place is all there is to go by, so a file copied to the wrong slot is not noticed |
+| `parts.txt`, from `recolor.py --all` | `Fx`, `c03`, `model`, `Fx/c03`, its SHA-256. Also `select`, `stock` and `results`. The fourth column is the slot the file was made for | An older folder. A file's place is all there is to go by, so a file copied to the wrong slot is not noticed |
 | `teams.txt`, written by hand | `Fx`, `c03`, `red`. Also `blue` and `green` | No team colors |
 
 The first lines are `s4-outfits-1`, `s4-parts-1` and `s4-teams-1`.
 
-- **File IDs are not paths.** `Fx/c03/stock` says nothing about the PC. `resolve(id)` gives the path to whoever loads it, and
-  nothing for an unknown ID or a file that is gone or has become a link. Do not put its answer into a snapshot, log or session.
+- **A match takes `load()`.** It reads each file of both seats once and compares it with its record, so a file that is gone,
+  edited or swapped for another one stops the launch and names the seat. `Menus` itself does not look at files. To call the
+  match off, give `ended(Outcome::NoContest, pads)`. Both picks stay, and only that seat has to change its outfit. Do not
+  open the menus again for it, as that resets both seats.
+- **In an older folder** `load()` and `resolve()` can only tell that a file was touched since the list was read, by its size and
+  time. What was swapped before that is not noticed.
+- **File IDs are not paths.** `Fx/c03/stock` says nothing about the PC. `resolve(id)` gives the path for the pictures of the
+  menus, without looking inside, and nothing for an unknown ID or a file that is gone, a link or touched. Do not put its answer
+  into a snapshot, log or session.
 - **A slot is offered only if `OutfitBinding` takes it.** One with a missing file, a part without a record or with two, files made
   for another slot, or two rows in `outfits.txt` is passed over, and the others stay.
 - **Team colors** are only for teams without glow. A slot without a row, or with more than one, is not offered for any color.

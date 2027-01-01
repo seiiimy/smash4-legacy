@@ -341,7 +341,7 @@ class OutputTests(unittest.TestCase):
                 contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             submit = pool.return_value.__enter__.return_value.submit
             submit.side_effect = lambda _, game, update, name, *rest: mock.Mock(**{"result.return_value": {
-                f"c{i:02}": {part: {"for": f"{name}-c{i:02}-{part}"} for part in ("costume", "portrait", "stock")} for i in reversed(range(slots))}})
+                f"c{i:02}": {part: {"for": f"{name}-c{i:02}-{part}", "sha256": f"{part}{i}"} for part in ("costume", "portrait", "stock")} for i in reversed(range(slots))}})
             return recolor.main(args), submit.call_count
 
     def test_full_roster_only(self):
@@ -363,7 +363,7 @@ class OutputTests(unittest.TestCase):
                          ("s4-outfits-1\n" + "".join(lines)).encode("utf-8"))
         # Each part says what its own record does, in the order of the outfits. Both portraits are one bundle.
         names = {name: fighter for fighter, name in recolor.outfits.NAMES.items()}
-        parts = [f"{codes[name]}\tc{i:02}\t{kind}\t{names[name]}-c{i:02}-{part}\n" for name in recolor.roster.planned() for i in range(10)
+        parts = [f"{codes[name]}\tc{i:02}\t{kind}\t{names[name]}-c{i:02}-{part}\t{part}{i}\n" for name in recolor.roster.planned() for i in range(10)
                  for kind, part in (("model", "costume"), ("select", "portrait"), ("stock", "stock"), ("results", "portrait"))]
         self.assertEqual((self.private / "parts.txt").read_bytes(), ("s4-parts-1\n" + "".join(parts)).encode("utf-8"))
 

@@ -336,7 +336,7 @@ def main(argv=None):
                 need(set(row["outfits"]) == {f"c{i:02}" for i in range(outfits.LEAST)}, code, "incomplete outfits")
                 lines += [f"{code}\t{row['name']}\t{slot}" for slot in sorted(row["outfits"])]
                 # Both portraits are in one bundle. What each file was made for is its own record, not where it is.
-                parts += [f"{code}\t{slot}\t{kind}\t{files[part]['for']}" for slot, files in sorted(row["outfits"].items())
+                parts += [f"{code}\t{slot}\t{kind}\t{files[part]['for']}\t{files[part]['sha256']}" for slot, files in sorted(row["outfits"].items())
                           for kind, part in (("model", "costume"), ("select", "portrait"), ("stock", "stock"), ("results", "portrait"))]
             publish(manifest_path, json.dumps(manifest, indent=1).encode("utf-8"))
             publish(parts_path, ("\n".join(parts) + "\n").encode("utf-8"))

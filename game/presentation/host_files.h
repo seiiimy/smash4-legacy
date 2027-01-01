@@ -4,6 +4,8 @@
 #include "options.h"
 #include "outfit_binding.h"
 #include "outfits.h"
+#include <array>
+#include <bit>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -13,7 +15,8 @@
 namespace presentation {
 namespace files {
 namespace fs = std::filesystem;
-constexpr size_t LIMIT = 1 << 20;                   // more than any of these files has
+constexpr size_t LIMIT = 1 << 20;                   // more than any of these lists and settings has
+constexpr size_t OUTFIT_LIMIT = 1 << 28;            // and more than any file of an outfit
 
 // A tag can be any text, such as "a/b" or "con". Its bytes as digits are a name everywhere.
 inline std::string safe(const std::string& name) {
@@ -21,14 +24,53 @@ inline std::string safe(const std::string& name) {
     for (unsigned char c : name) for (int digit : {c >> 4, c & 15}) out += "0123456789abcdef"[digit];
     return out + ".txt";
 }
-inline std::string read(const fs::path& path) {
+inline std::string read(const fs::path& path, size_t limit = LIMIT) {
     std::error_code error;
     if (!fs::is_regular_file(path, error)) return {};
     std::ifstream file(path, std::ios::binary);
-    std::string text(LIMIT + 1, '\0');
+    std::string text(size_t(std::min<uintmax_t>(fs::file_size(path, error), limit)) + 1, '\0');
     file.read(text.data(), std::streamsize(text.size()));
     text.resize(size_t(file.gcount()));
-    return file.bad() || text.size() > LIMIT ? "" : text;
+    return error || file.bad() || text.size() > limit || !file.eof() ? "" : text;
+}
+// SHA-256 in lower case, as roster.json has it.
+inline std::string sha256(const std::string& data) {
+    static constexpr uint32_t k[] = {
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be,
+        0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa,
+        0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85,
+        0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3,
+        0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
+        0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+    uint32_t h[] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    const auto block = [&](const unsigned char* p) {
+        uint32_t w[64], v[8];
+        for (int i = 0; i < 16; ++i) w[i] = uint32_t(p[i * 4]) << 24 | uint32_t(p[i * 4 + 1]) << 16 | uint32_t(p[i * 4 + 2]) << 8 | p[i * 4 + 3];
+        for (int i = 16; i < 64; ++i)
+            w[i] = w[i - 16] + w[i - 7] + (std::rotr(w[i - 15], 7) ^ std::rotr(w[i - 15], 18) ^ w[i - 15] >> 3) +
+                   (std::rotr(w[i - 2], 17) ^ std::rotr(w[i - 2], 19) ^ w[i - 2] >> 10);
+        std::copy(std::begin(h), std::end(h), v);
+        for (int i = 0; i < 64; ++i) {
+            const uint32_t one = v[7] + (std::rotr(v[4], 6) ^ std::rotr(v[4], 11) ^ std::rotr(v[4], 25)) + ((v[4] & v[5]) ^ (~v[4] & v[6])) + k[i] + w[i];
+            const uint32_t two = (std::rotr(v[0], 2) ^ std::rotr(v[0], 13) ^ std::rotr(v[0], 22)) + ((v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]));
+            std::copy_backward(v, v + 7, v + 8);
+            v[4] += one;
+            v[0] = one + two;
+        }
+        for (int i = 0; i < 8; ++i) h[i] += v[i];
+    };
+    const auto* bytes = reinterpret_cast<const unsigned char*>(data.data());
+    const size_t whole = data.size() / 64 * 64;
+    for (size_t i = 0; i < whole; i += 64) block(bytes + i);
+    std::array<unsigned char, 128> end{};
+    const size_t rest = data.size() - whole, size = rest < 56 ? 64 : 128;
+    std::copy_n(bytes + whole, rest, end.begin());
+    end[rest] = 0x80;
+    for (int i = 0; i < 8; ++i) end[size - 1 - size_t(i)] = uint8_t(uint64_t(data.size()) * 8 >> 8 * i);
+    for (size_t i = 0; i < size; i += 64) block(end.data() + i);
+    std::string out;
+    for (uint32_t x : h) for (int i = 28; i >= 0; i -= 4) out += "0123456789abcdef"[x >> i & 15];
+    return out;
 }
 // Own a staging directory before opening any stream. Never truncate or remove
 // a pre-existing file, link or another writer's staging area.
@@ -106,13 +148,34 @@ class FileCatalog final : public Catalog {
     using Slot = std::pair<std::string, std::string>;   // fighter, then outfit
     files::fs::path list, folder;
     std::map<std::string, std::string> names;
-    std::map<std::string, files::fs::path> places;      // of every file there is, by its ID
+    struct Place {
+        files::fs::path path;
+        uintmax_t size = 0;
+        files::fs::file_time_type time{};
+        std::string digest;                             // from its record. Empty in an older folder
+    };
+    std::map<std::string, Place> places;                // every file there is, by its ID
     std::vector<InstalledOutfit> content;
     std::vector<std::string> problems;
 
-    static bool there(const files::fs::path& path) {
+    static std::optional<Place> look(const files::fs::path& path) {
         std::error_code error;
-        return files::fs::is_regular_file(path, error) && files::fs::canonical(path, error) == path;
+        if (!files::fs::is_regular_file(path, error) || files::fs::canonical(path, error) != path) return {};
+        Place at{path, files::fs::file_size(path, error), files::fs::last_write_time(path, error), ""};
+        if (error || !at.size) return {};
+        return at;
+    }
+    static bool same(const Place& at) {
+        const auto now = look(at.path);
+        return now && now->size == at.size && now->time == at.time;
+    }
+    // The bytes, if they are what the record says. Without a record: if the file was not touched since the list was read.
+    std::optional<std::string> bytes(const std::string& id) const {
+        const auto at = places.find(id);
+        if (at == places.end() || !same(at->second)) return {};
+        auto data = files::read(at->second.path, files::OUTFIT_LIMIT);
+        if (data.size() != at->second.size || (!at->second.digest.empty() && files::sha256(data) != at->second.digest)) return {};
+        return data;
     }
     std::vector<Fighter> damaged(const char* what) {
         places.clear();
@@ -189,24 +252,33 @@ public:
             auto& fighter = all[size_t(find_id(all, parts[0]))];
             const auto file = [&](const char* name, const char* part) {
                 const auto path = review / parts[0] / parts[2] / name;
-                if (!there(path)) return std::string{};
+                const auto at = look(path);
+                if (!at) return std::string{};
                 const auto id = parts[0] + "/" + parts[2] + "/" + part;
-                places[id] = path;
+                places[id] = *at;
                 return id;
             };
             fighter.outfits.push_back({parts[2], file("costume.zip", "costume"), file("portrait.zip", "portrait"), file("stock.nut", "stock")});
         }
         std::map<Slot, std::array<std::vector<Slot>, PARTS>> made;      // for which slot, as its record says
-        const auto records = files::rows(parent / "parts.txt", "s4-parts-1", 4);
+        const auto records = files::rows(parent / "parts.txt", "s4-parts-1", 5);
         const bool known = files::fs::symlink_status(parent / "parts.txt", ec).type() != files::fs::file_type::not_found;
         if (!records) return damaged("parts.txt is damaged");
-        for (const auto& row : *records) {              // "Fx<tab>c03<tab>model<tab>Fx/c03"
+        for (const auto& row : *records) {              // "Fx<tab>c03<tab>model<tab>Fx/c03<tab>its SHA-256"
             static constexpr const char* kinds[] = {"model", "select", "stock", "results"};
             const auto kind = std::find(std::begin(kinds), std::end(kinds), row[2]);
             const auto from = files::split(row[3], '/');
             if (!files::component(row[0]) || !files::component(row[1]) || kind == std::end(kinds) ||
-                from.size() != 2 || !files::component(from[0]) || !files::component(from[1])) return damaged("parts.txt is damaged");
-            made[{row[0], row[1]}][size_t(kind - std::begin(kinds))].push_back({from[0], from[1]});
+                from.size() != 2 || !files::component(from[0]) || !files::component(from[1]) ||
+                row[4].size() != 64 || row[4].find_first_not_of("0123456789abcdef") != std::string::npos) return damaged("parts.txt is damaged");
+            static constexpr const char* names[] = {"/costume", "/portrait", "/stock", "/portrait"};
+            const auto part = size_t(kind - std::begin(kinds));
+            made[{row[0], row[1]}][part].push_back({from[0], from[1]});
+            const auto at = places.find(row[0] + "/" + row[1] + names[part]);
+            if (at == places.end()) continue;
+            // Both portraits are in one file. Two digests for it cannot both be right.
+            if (!at->second.digest.empty() && at->second.digest != row[4]) made[{row[0], row[1]}][part].clear();
+            at->second.digest = row[4];
         }
         const auto colors = teams(parent / "teams.txt");
         for (auto& f : all) for (auto& o : f.outfits) {
@@ -237,11 +309,29 @@ public:
     const std::vector<InstalledOutfit>& installed() const { return content; }
     // What was wrong then, by fighter and slot. No paths, tags or names.
     const std::vector<std::string>& findings() const { return problems; }
-    // Where a file is, for whoever loads it on this machine. Nothing for an unknown ID or a file that is gone or a link by now.
+    // Where a file is, for the pictures of the menus. Nothing for an unknown ID, or for a file that is gone, a link or
+    // another one than when the list was read. It does not look inside: a match takes load().
     std::optional<files::fs::path> resolve(const std::string& id) const {
         const auto at = places.find(id);
-        if (at == places.end() || !there(at->second)) return {};
-        return at->second;
+        if (at == places.end() || !same(at->second)) return {};
+        return at->second.path;
+    }
+    // For a match, before anything of it is loaded: the files of both seats by their IDs, each read once and checked.
+    // If one is not what it should be there are none, and `port` is the first seat that has to choose again.
+    struct Loaded { std::map<std::string, std::string> files; int port = -1; };
+    Loaded load(const OutfitPair& pair) const {
+        Loaded out;
+        for (int i = 0; i < PORTS; ++i) {
+            const auto& seat = pair.seat(i);
+            if (!seat.present) continue;
+            for (const auto* id : {&seat.model, &seat.select, &seat.stock, &seat.results}) {
+                if (out.files.contains(*id)) continue;
+                auto data = bytes(*id);
+                if (!data) return {{}, i};
+                out.files.emplace(*id, std::move(*data));
+            }
+        }
+        return out;
     }
     // To show. The IDs stay what saves and sessions use.
     std::string name(const std::string& fighter) const {

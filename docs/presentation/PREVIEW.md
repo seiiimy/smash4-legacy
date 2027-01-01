@@ -62,7 +62,7 @@ because the players in fighter select are not the ones in it.
 | ID | From | For |
 |---|---|---|
 | `fighter`, `outfit.id` | The outfit list. The same in every session and catalog order | Names, HUD |
-| `outfit.portrait`, `.stock`, `.costume` | The same slot | Loading. With `FileCatalog` they are private paths, so never log or send them |
+| `outfit.portrait`, `.stock`, `.costume` | The same slot | Loading. With `FileCatalog` they are [file IDs](HOST.md#installed-outfits), not paths. Another catalog's can be paths, so never log or send them |
 | `stage.pick.stage`, `.variant`, `.preview` | The stage catalog | Loading the picture |
 | Layers | `mod/menus/layers/layout.json`, through [fighter_screen.h](../../game/presentation/fighter_screen.h) | `missing_layers` lists those that do not exist yet |
 

@@ -385,12 +385,13 @@ void both_players_on_screen() {
     CHECK(run.screen().empty());
 }
 
+const std::string digest = files::sha256("made up");       // of every file in Folder
 // The part records that recolor.py writes, and team colors written by hand. Fox has two reds and one of the others.
 std::vector<std::string> records() {
     std::vector<std::string> rows;
     for (const std::string who : {"Fx", "Fc", "sonic"}) for (int i = 0; i < 10; ++i) for (const char* kind : {"model", "select", "stock", "results"}) {
         const auto slot = "c0" + std::to_string(i);
-        rows.push_back(who + "\t" + slot + "\t" + kind + "\t" + who + "/" + slot);
+        rows.push_back(who + "\t" + slot + "\t" + kind + "\t" + who + "/" + slot + "\t" + digest);
     }
     return rows;
 }
@@ -535,8 +536,8 @@ void part_records() {
         return out;
     };
     for (const std::string kind : {"model", "select", "stock", "results"}) {
-        const std::string row = "Fx\tc02\t" + kind + "\t", own = row + "Fx/c02";
-        const std::vector<std::vector<std::string>> cases = {{}, {own, own}, {own, row + "Fx/c03"}, {row + "Fx/c03"}, {row + "Fc/c02"}};
+        const std::string row = "Fx\tc02\t" + kind + "\t", end = "\t" + digest, own = row + "Fx/c02" + end;
+        const std::vector<std::vector<std::string>> cases = {{}, {own, own}, {own, row + "Fx/c03" + end}, {row + "Fx/c03" + end}, {row + "Fc/c02" + end}};
         for (size_t i = 0; i < cases.size(); ++i) {
             Folder f;
             CHECK(put(f.path / "parts.txt", "s4-parts-1", edited(own, cases[i])));
@@ -558,9 +559,18 @@ void part_records() {
             plays(run, 1, 3);
         }
     }
+    for (const std::string kind : {"select", "results"}) {
+        Folder f;
+        const auto row = "Fx\tc02\t" + kind + "\tFx/c02\t";
+        CHECK(put(f.path / "parts.txt", "s4-parts-1", edited(row + digest, {row + files::sha256("other")})));
+        FileCatalog catalog(f.list, f.profile);
+        CHECK(!catalog.fighters()[0].outfits[2].complete() && catalog.findings() == std::vector<std::string>{"Fx/c02 is not whole"});
+    }
     // A damaged record says nothing about any slot, so nothing opens. A list entry that is there twice costs only itself.
-    for (const std::string bad : {"Fx\tc02\tmodel", "Fx\tc02\tmodel\tFx", "Fx\tc02\tbody\tFx/c02", "Fx\tc02\tmodel\tFx/c02/costume", "Fx\tc02\tmodel\t../c02",
-                                  "Fx\t..\tmodel\tFx/c02", ""}) {
+    const auto d = "\t" + digest;
+    for (const std::string& bad : std::vector<std::string>{"Fx\tc02\tmodel", "Fx\tc02\tmodel\tFx/c02", "Fx\tc02\tmodel\tFx" + d, "Fx\tc02\tbody\tFx/c02" + d,
+            "Fx\tc02\tmodel\tFx/c02/costume" + d, "Fx\tc02\tmodel\t../c02" + d, "Fx\t..\tmodel\tFx/c02" + d, "Fx\tc02\tmodel\tFx/c02" + d + "0",
+            "Fx\tc02\tmodel\tFx/c02\t", "Fx\tc02\tmodel\tFx/c02\tX" + digest.substr(1), ""}) {
         Folder f;
         auto rows = records();
         rows.push_back(bad);
@@ -577,6 +587,108 @@ void part_records() {
     for (int me : {0, 1}) CHECK(!run.menus.fighters().choose(me, "Fx", "c04"));
     CHECK(run.menus.fighters().choose(0, "Fx", "c05") && run.menus.fighters().choose(1, "Fx", "c06"));
     plays(run, 5, 6);
+}
+
+void digests() {
+    const std::pair<size_t, const char*> known[] = {
+        {0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        {1, "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"},
+        {55, "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"},
+        {56, "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"},
+        {63, "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34"},
+        {64, "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"},
+        {65, "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"},
+        {119, "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb"},
+        {120, "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c"},
+        {1000000, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"}};
+    for (const auto& [n, text] : known) CHECK(files::sha256(std::string(n, 'a')) == text);
+    CHECK(files::sha256("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    std::string bytes;
+    for (int i = 0; i < 256; ++i) bytes += char(i);
+    CHECK(files::sha256(bytes) == "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880");
+}
+
+void part_gone_or_replaced() {
+    // Something happens to one file of one seat. The launch stops and names that seat. The other one keeps its pick, its settings
+    // and its files, and both play as soon as the first has chosen another outfit.
+    enum Harm { Removed, Link, Directory, Empty, OtherSlot, Edited, EditedQuietly };
+    const char* const names[] = {"costume.zip", "portrait.zip", "stock.nut"};
+    for (bool recorded : {true, false}) for (int me : {0, 1}) for (const std::string name : names)
+        for (Harm harm : {Removed, Link, Directory, Empty, OtherSlot, Edited, EditedQuietly}) for (bool before : {true, false}) {
+            // An older folder has nothing to tell a file by that was changed before its list was read, or keeps its size and time.
+            if (!recorded && ((before && harm >= OtherSlot) || harm == EditedQuietly)) continue;
+            Folder f;
+            const auto at = [&](const std::string& slot, const std::string& file) { return fs::canonical(f.path) / "review/fighters/Fx" / slot / file; };
+            for (const std::string slot : {"c01", "c02", "c03"}) for (const std::string file : names) CHECK(files::write(at(slot, file), slot + file));
+            if (recorded) {
+                auto rows = records();
+                for (auto& row : rows) for (const std::string slot : {"c01", "c02", "c03"}) if (row.starts_with("Fx\t" + slot)) {
+                    const auto kind = files::split(row, '\t')[2];
+                    row = row.substr(0, row.rfind('\t') + 1) + files::sha256(slot + (kind == "model" ? names[0] : kind == "stock" ? names[2] : names[1]));
+                }
+                CHECK(put(f.path / "parts.txt", "s4-parts-1", rows));
+            }
+            const auto path = at(me ? "c02" : "c01", name);
+            const auto spoil = [&] {
+                const auto time = fs::last_write_time(path);
+                if (harm == Edited || harm == EditedQuietly) {
+                    auto text = files::read(path);
+                    text[0] ^= 1;
+                    CHECK(files::write(path, text + (harm == Edited ? "!" : "")));
+                } else if (harm == Empty) std::ofstream(path, std::ios::trunc);
+                else {
+                    fs::remove(path);
+                    if (harm == Directory) CHECK(fs::create_directory(path));
+                    if (harm == OtherSlot) fs::copy_file(at("c03", name), path);
+                    std::error_code error;
+                    if (harm == Link) fs::create_symlink(at("c03", name), path, error);
+                }
+                if (harm == EditedQuietly) fs::last_write_time(path, time);
+                if (harm == OtherSlot) fs::last_write_time(path, time + std::chrono::seconds(5));    // not the same tick by chance
+            };
+            if (before) spoil();
+            Run run(f, {"", ""});
+            CHECK(run.opened);
+            run.to_fighters();
+            auto& select = run.menus.fighters();
+            CHECK(select.choose(0, "Fc") && select.choose(1, "Fc"));
+            const auto mine = me ? "c02" : "c01", other = me ? "c01" : "c02";
+            CHECK(select.choose(1 - me, "Fx", other));
+            if (before && harm <= Empty) {                  // the list already shows it
+                CHECK(!select.choose(me, "Fx", mine) && run.fighters.findings() == std::vector<std::string>{std::string("Fx/") + mine + " is not whole"});
+                continue;
+            }
+            CHECK(select.choose(me, "Fx", mine));
+            const OutfitBinding binding(run.fighters.installed());
+            const auto start = [&] { run.tap(PAD_PLUS, 0); run.tap(PAD_A, 0); CHECK(run.menus.playing() == Go::Game); return binding.bind(run.menus); };
+            run.tap(PAD_A, PAD_A);
+            auto looks = start();
+            CHECK(looks.pair.has_value());
+            if (!looks.pair) continue;
+            if (!before) {
+                const auto good = run.fighters.load(*looks.pair);
+                CHECK(good.port == -1 && good.files.size() == 6 && good.files.at(looks.pair->seat(me).model) == std::string(mine) + names[0]);
+                spoil();
+            }
+            const auto settings = run.menus.match_settings();
+            const auto kept = looks.pair->seat(1 - me);
+            const auto bad = run.fighters.load(*looks.pair);
+            CHECK(bad.port == me && bad.files.empty());
+            CHECK(run.menus.match_settings() == settings && binding.bind(run.menus).pair == looks.pair);
+
+            // The host calls the match off. Only the seat it names has to change anything.
+            run.menus.ended(Outcome::NoContest, run.held);
+            while (run.menus.place() != Place::Fighters) run.tap(PAD_B, 0);
+            for (int i : {0, 1}) CHECK(select.view(i).confirmed);
+            run.tap(me ? 0u : uint32_t(PAD_B), me ? uint32_t(PAD_B) : 0u);
+            CHECK(select.view(1 - me).confirmed && select.choose(me, "Fx", "c03"));
+            run.tap(me ? 0u : uint32_t(PAD_A), me ? uint32_t(PAD_A) : 0u);
+            looks = start();
+            CHECK(looks.pair && looks.pair->seat(1 - me) == kept && run.menus.match_settings() == settings);
+            if (!looks.pair) continue;
+            const auto now = run.fighters.load(*looks.pair);
+            CHECK(now.port == -1 && now.files.size() == 6 && now.files.at(kept.model) == std::string(other) + names[0]);
+        }
 }
 
 void grid() {
@@ -636,5 +748,6 @@ int main(int argc, char** argv) {
         {"damaged and missing files", damaged_and_missing}, {"names to show", names_to_show}, {"storage that fails", storage_that_fails},
         {"save again", save_again}, {"discard after partial save", discard_page},
         {"both players on the screen", both_players_on_screen}, {"grid", grid},
-        {"file IDs", file_ids}, {"older folder", older_folder}, {"team colors", team_colors}, {"part records", part_records}});
+        {"file IDs", file_ids}, {"older folder", older_folder}, {"team colors", team_colors}, {"part records", part_records},
+        {"digests", digests}, {"part gone or replaced before a match", part_gone_or_replaced}});
 }
