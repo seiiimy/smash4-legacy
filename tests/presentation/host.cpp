@@ -140,7 +140,7 @@ void single_tag_claim() {
                 CHECK(run.menus.options().remap(seat, pad).buttons == (named ? PAD_B : PAD_A));
             }
         };
-        const auto change = [&](int seat) { run.tap(seat ? 0 : PAD_PLUS, seat ? PAD_PLUS : 0); };
+        const auto change = [&](int seat) { run.tap(seat ? 0u : uint32_t(PAD_PLUS), seat ? uint32_t(PAD_PLUS) : 0u); };
         verify(owner);
         change(owner);
         verify(-1);
@@ -178,7 +178,7 @@ void mirror_tag_swap() {
         for (uint32_t key : {PAD_A, PAD_DOWN, PAD_DOWN, PAD_A}) run.tap(key, 0);
         CHECK(run.menus.place() == Place::Options);
         // Each saved outfit initially occupies the slot the other tag needs.
-        const auto swap = [&](int port) { run.tap(port ? 0 : PAD_PLUS, port ? PAD_PLUS : 0); };
+        const auto swap = [&](int port) { run.tap(port ? 0u : uint32_t(PAD_PLUS), port ? uint32_t(PAD_PLUS) : 0u); };
         swap(guest);
         swap(1-guest);
         swap(guest);
@@ -212,6 +212,7 @@ void mirror_tag_swap() {
 void vanilla() {
     Folder f;
     Run run(f, {"a/b", "con"}, Profile::Vanilla);
+    CHECK(run.fighters.installed().empty() && run.fighters.findings().empty() && !run.fighters.resolve("Fx/c00/stock"));    // not even read
     CHECK(run.opened && run.menus.place() == Place::Closed && run.screen().empty());
     run.tap(PAD_A, PAD_X);
     CHECK(!fs::exists(f.profile));                      // nothing was made
@@ -349,9 +350,7 @@ void both_players_on_screen() {
     Run run(f, {"", "TAG"});
     run.to_fighters();
     const auto portrait = [&](const char* who, const char* slot) {
-        // The catalog resolves the list parent. Windows TEMP may use an
-        // 8.3 alias, so compare the complete path under its canonical root.
-        return (fs::canonical(f.path) / "review/fighters" / who / slot / "portrait.zip").generic_string();
+        return std::string(who) + "/" + slot + "/portrait";     // an ID, never a path
     };
     run.tap(0, PAD_RIGHT);
     run.tap(PAD_X, 0);
@@ -384,6 +383,200 @@ void both_players_on_screen() {
     CHECK(run.screen().empty());
     fs::remove(f.list);
     CHECK(run.screen().empty());
+}
+
+// The part records that recolor.py writes, and team colors written by hand. Fox has two reds and one of the others.
+std::vector<std::string> records() {
+    std::vector<std::string> rows;
+    for (const std::string who : {"Fx", "Fc", "sonic"}) for (int i = 0; i < 10; ++i) for (const char* kind : {"model", "select", "stock", "results"}) {
+        const auto slot = "c0" + std::to_string(i);
+        rows.push_back(who + "\t" + slot + "\t" + kind + "\t" + who + "/" + slot);
+    }
+    return rows;
+}
+bool put(const fs::path& path, const std::string& first, const std::vector<std::string>& rows, const std::string& end = "\n") {
+    std::string text = first + end;
+    for (const auto& r : rows) text += r + end;
+    return files::write(path, text);
+}
+const std::vector<std::string> colors = {"Fx\tc01\tred", "Fx\tc04\tred", "Fx\tc02\tblue", "Fx\tc03\tgreen", "Fc\tc05\tred", "sonic\tc06\tblue"};
+// Both seats lock a slot and start a game, and both get exactly that slot's files.
+void plays(Run& run, int a, int b, Team one = Team::None, Team two = Team::None) {
+    const auto id = [](int i) { return "c0" + std::to_string(i); };
+    run.tap(PAD_A, PAD_A);
+    CHECK(run.menus.fighters().view(0).confirmed && run.menus.fighters().view(1).confirmed);
+    run.tap(PAD_PLUS, 0);
+    run.tap(PAD_A, 0);
+    CHECK(run.menus.playing() == Go::Game);
+    const OutfitBinding binding(run.fighters.installed());
+    const auto got = binding.bind(run.menus);
+    CHECK(got.pair.has_value());
+    if (got.pair) for (int i : {0, 1}) {
+        const auto& s = got.pair->seat(i);
+        const auto at = "Fx/" + id(i ? b : a) + "/";
+        CHECK(s.fighter == "Fx" && s.outfit == id(i ? b : a) && s.team == (i ? two : one) && !s.glow);
+        CHECK(s.model == at + "costume" && s.select == at + "portrait" && s.results == at + "portrait" && s.stock == at + "stock");
+        for (const auto* file : {&s.model, &s.select, &s.stock, &s.results}) CHECK(run.fighters.resolve(*file).has_value());
+    }
+    run.menus.ended(Outcome::Tie, run.held);
+    while (run.menus.place() != Place::Fighters) run.tap(PAD_B, 0);
+    run.tap(PAD_B, PAD_B);
+}
+
+void file_ids() {
+    Folder f;
+    const auto root = fs::canonical(f.path);
+    FileCatalog catalog(f.list, f.profile);
+    CHECK(!catalog.resolve("Fx/c01/stock") && catalog.installed().empty());      // nothing before the list is read
+    const auto all = catalog.fighters();
+    CHECK(all.size() == 3 && catalog.installed().size() == 30 && catalog.findings().empty());
+    for (const auto& x : all) for (const auto& o : x.outfits) {
+        const auto folder = root / "review/fighters" / x.id / o.id;
+        CHECK(o.complete() && o.color == Team::None);
+        CHECK(catalog.resolve(o.costume) == folder / "costume.zip" && catalog.resolve(o.portrait) == folder / "portrait.zip" &&
+              catalog.resolve(o.stock) == folder / "stock.nut");
+        for (const auto* id : {&o.costume, &o.portrait, &o.stock})
+            CHECK(id->find(f.path.filename().string()) == std::string::npos && id->find("review") == std::string::npos &&
+                  id->find(':') == std::string::npos && id->find('\\') == std::string::npos && id->front() != '/');
+    }
+    // Only an ID from the list, never a path.
+    for (const auto& id : std::vector<std::string>{"", "Fx", "Fx/c01", "Fx/c10/stock", "../outfits.txt", "Fx/c01/../c02/stock", "Fx/c01/stock.nut",
+                                                   (root / "outfits.txt").generic_string()})
+        CHECK(!catalog.resolve(id));
+    // A file that goes, or is a link by then, is not handed out. Nor is anything of a list that cannot be used any more.
+    const auto stock = root / "review/fighters/Fx/c01/stock.nut";
+    fs::remove(stock);
+    CHECK(!catalog.resolve("Fx/c01/stock") && catalog.resolve("Fx/c01/portrait"));
+    std::error_code error;
+    fs::create_symlink(root / "outfits.txt", stock, error);
+    if (!error) CHECK(!catalog.resolve("Fx/c01/stock") && catalog.fighters()[0].outfits[1].stock.empty());
+    // A good row before the bad one leaves nothing behind, in a catalog that was used before or not.
+    const std::string good = "s4-outfits-1\nFx\tFox\tc02\n";
+    FileCatalog fresh(f.list, f.profile);
+    for (auto* c : {&catalog, &fresh}) for (const std::string& text : {good + "Fx\tFox\n", good + "Fx\tFox\tc03\tmore\n", good + "../Fx\tFox\tc03\n", good + "\n",
+                                                                      std::string("damaged")}) {
+        CHECK(files::write(f.list, good) && c->fighters().size() == 1 && c->installed().size() == 1 && c->resolve("Fx/c02/stock"));
+        CHECK(files::write(f.list, text) && c->fighters().empty() && c->installed().empty() && c->name("Fx") == "Fx");
+        for (const char* id : {"Fx/c02/costume", "Fx/c02/portrait", "Fx/c02/stock"}) CHECK(!c->resolve(id));
+        CHECK(c->findings() == std::vector<std::string>{"outfits.txt is damaged"});
+    }
+    fs::remove(f.list);
+    CHECK(catalog.fighters().empty() && !catalog.resolve("Fx/c02/stock"));
+}
+
+void older_folder() {
+    // Without the two new lists: everything as before, no team colors, and both seats can start.
+    Folder f;
+    Run run(f);
+    run.to_fighters();
+    CHECK(run.fighters.findings().empty());
+    CHECK(!run.menus.fighters().set_team(0, Team::Red) && !run.menus.fighters().set_team(1, Team::Blue));
+    for (int a = 0; a < 10; ++a) {
+        const int b = (a + 1) % 10;
+        auto& select = run.menus.fighters();
+        CHECK(select.choose(1, "Fc") && select.choose(0, "Fx", "c0" + std::to_string(a)) && select.choose(1, "Fx", "c0" + std::to_string(b)));
+        plays(run, a, b);
+    }
+}
+
+void team_colors() {
+    for (const char* end : {"\n", "\r\n"}) {
+        Folder f;
+        CHECK(put(f.path / "parts.txt", "s4-parts-1", records(), end) && put(f.path / "teams.txt", "s4-teams-1", colors, end));
+        Run run(f, {"", ""});
+        run.to_fighters();
+        auto& select = run.menus.fighters();
+        const auto wears = [&](int port, const char* slot) { return select.view(port).focus == "Fx" && select.view(port).preview.id == slot; };
+        for (int me : {0, 1}) {
+            const auto press = [&](uint32_t b) { run.tap(me ? 0 : b, me ? b : 0); };
+            CHECK(select.choose(1 - me, "Fc") && select.choose(me, "Fx", "c00"));
+            CHECK(select.set_team(me, Team::Red) && wears(me, "c01"));
+            press(PAD_X); CHECK(wears(me, "c04"));
+            press(PAD_X); CHECK(wears(me, "c01"));
+            press(PAD_R); CHECK(wears(me, "c04"));
+            for (const char* other : {"c00", "c02", "c03", "c05"}) CHECK(!select.choose(me, "Fx", other) && wears(me, "c04"));
+            CHECK(select.set_team(me, Team::Green) && wears(me, "c03"));
+            CHECK(select.set_team(me, Team::None));
+        }
+        CHECK(select.choose(0, "Fx", "c00") && select.choose(1, "Fx", "c05"));
+        CHECK(select.set_team(0, Team::Red) && select.set_team(1, Team::Blue) && wears(0, "c01") && wears(1, "c02"));
+        plays(run, 1, 2, Team::Red, Team::Blue);
+        CHECK(select.set_team(0, Team::Green) && select.set_team(1, Team::Red) && wears(0, "c03"));
+        plays(run, 3, select.view(1).preview.id == "c04" ? 4 : 1, Team::Green, Team::Red);
+        // Falco has a red one only, and Sonic a blue one.
+        CHECK(select.choose(1, "Fc") && select.view(1).preview.id == "c05" && !select.set_team(1, Team::Blue));
+        CHECK(!select.choose(1, "sonic") && select.view(1).focus == "Fc");
+    }
+    // Missing, unknown, twice and damaged. Only the color is gone, never the outfit.
+    const auto color_of = [](const std::vector<std::string>& rows, size_t findings, const std::string& first = "s4-teams-1") {
+        Folder f;
+        CHECK(put(f.path / "teams.txt", first, rows));
+        FileCatalog catalog(f.list, f.profile);
+        const auto all = catalog.fighters();
+        CHECK(all.size() == 3 && catalog.findings().size() == findings);
+        std::string out;
+        for (const auto& o : all[0].outfits) { CHECK(o.complete()); out += "-RBG"[int(o.color)]; }
+        return out;
+    };
+    CHECK(color_of(colors, 0) == "-RBGR-----" && color_of({}, 0) == "----------");
+    CHECK(color_of({"Fx\tc01\tred", "Fx\tc10\tred", "Fz\tc01\tred"}, 0) == "-R--------");
+    CHECK(color_of({"Fx\tc01\tred", "Fx\tc01\tblue", "Fx\tc02\tblue"}, 1) == "--B-------");
+    CHECK(color_of({"Fx\tc01\tred", "Fx\tc01\tred", "Fx\tc01\tred"}, 2) == "----------");
+    for (const std::string bad : {"Fx\tc02\tpurple", "Fx\tc02\tRed", "Fx\tc02\t", "Fx\tc02", "Fx\tc02\tred\tmore", "../Fx\tc02\tred", "Fx\t..\tred", ""})
+        CHECK(color_of({"Fx\tc01\tred", bad}, 1) == "----------");
+    CHECK(color_of(colors, 1, "s4-teams-2") == "----------");
+}
+
+void part_records() {
+    // A slot whose files are not surely its own cannot be picked on either seat. The others can, and start a game.
+    const auto edited = [](const std::string& from, const std::vector<std::string>& to) {
+        std::vector<std::string> out;
+        for (const auto& r : records()) if (r == from) out.insert(out.end(), to.begin(), to.end()); else out.push_back(r);
+        return out;
+    };
+    for (const std::string kind : {"model", "select", "stock", "results"}) {
+        const std::string row = "Fx\tc02\t" + kind + "\t", own = row + "Fx/c02";
+        const std::vector<std::vector<std::string>> cases = {{}, {own, own}, {own, row + "Fx/c03"}, {row + "Fx/c03"}, {row + "Fc/c02"}};
+        for (size_t i = 0; i < cases.size(); ++i) {
+            Folder f;
+            CHECK(put(f.path / "parts.txt", "s4-parts-1", edited(own, cases[i])));
+            Run run(f);
+            CHECK(run.opened);
+            run.to_fighters();
+            CHECK(run.fighters.findings() == std::vector<std::string>{i < 3 ? "Fx/c02 is not whole" : "Fx/c02 has files of another outfit"});
+            const OutfitBinding binding(run.fighters.installed());
+            CHECK(binding.check("Fx", "c02") == (i < 3 ? BindError::Missing : BindError::Mixed));
+            auto& select = run.menus.fighters();
+            CHECK(select.choose(0, "Fc") && select.choose(1, "Fc"));
+            for (int me : {0, 1}) {
+                CHECK(!select.choose(me, "Fx", "c02") && select.choose(me, "Fx", "c01"));
+                run.tap(me ? 0u : uint32_t(PAD_X), me ? uint32_t(PAD_X) : 0u);
+                CHECK(select.view(me).preview.id == "c03");
+                CHECK(select.choose(me, "Fc"));
+            }
+            CHECK(select.choose(0, "Fx", "c01") && select.choose(1, "Fx", "c03"));
+            plays(run, 1, 3);
+        }
+    }
+    // A damaged record says nothing about any slot, so nothing opens. A list entry that is there twice costs only itself.
+    for (const std::string bad : {"Fx\tc02\tmodel", "Fx\tc02\tmodel\tFx", "Fx\tc02\tbody\tFx/c02", "Fx\tc02\tmodel\tFx/c02/costume", "Fx\tc02\tmodel\t../c02",
+                                  "Fx\t..\tmodel\tFx/c02", ""}) {
+        Folder f;
+        auto rows = records();
+        rows.push_back(bad);
+        CHECK(put(f.path / "parts.txt", "s4-parts-1", rows) && !Run(f).opened);
+        FileCatalog catalog(f.list, f.profile);
+        CHECK(catalog.fighters().empty() && catalog.installed().empty() && !catalog.resolve("Fx/c01/stock"));
+        CHECK(catalog.findings() == std::vector<std::string>{"parts.txt is damaged"});
+    }
+    Folder f;
+    CHECK(files::write(f.list, files::read(f.list) + "Fx\tFox\tc04\n"));
+    Run run(f);
+    CHECK(run.opened && run.fighters.findings() == std::vector<std::string>{"Fx/c04 is listed twice"});
+    run.to_fighters();
+    for (int me : {0, 1}) CHECK(!run.menus.fighters().choose(me, "Fx", "c04"));
+    CHECK(run.menus.fighters().choose(0, "Fx", "c05") && run.menus.fighters().choose(1, "Fx", "c06"));
+    plays(run, 5, 6);
 }
 
 void grid() {
@@ -442,5 +635,6 @@ int main(int argc, char** argv) {
         {"mirror tag swap through restart, reconnect and rematch", mirror_tag_swap},
         {"damaged and missing files", damaged_and_missing}, {"names to show", names_to_show}, {"storage that fails", storage_that_fails},
         {"save again", save_again}, {"discard after partial save", discard_page},
-        {"both players on the screen", both_players_on_screen}, {"grid", grid}});
+        {"both players on the screen", both_players_on_screen}, {"grid", grid},
+        {"file IDs", file_ids}, {"older folder", older_folder}, {"team colors", team_colors}, {"part records", part_records}});
 }

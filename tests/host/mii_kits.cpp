@@ -13,11 +13,11 @@ static void require(bool ok, std::source_location loc = std::source_location::cu
     if (!ok) throw std::runtime_error("Mii catalog or selection mismatch at " + std::to_string(loc.line()));
 }
 
-static void check(const fs::path& dir, const std::string& fighter, const Outfit& kit) {
+static void check(const FileCatalog& catalog, const fs::path& dir, const std::string& fighter, const Outfit& kit) {
     const auto base = dir / "review" / "fighters" / fighter / kit.id;
-    require(kit.complete() && kit.costume == (base / "costume.zip").generic_string() &&
-            kit.portrait == (base / "portrait.zip").generic_string() &&
-            kit.stock == (base / "stock.nut").generic_string());
+    require(kit.complete() && catalog.resolve(kit.costume) == base / "costume.zip" &&
+            catalog.resolve(kit.portrait) == base / "portrait.zip" &&
+            catalog.resolve(kit.stock) == base / "stock.nut");
 }
 
 static void exercise(const fs::path& dir) {
@@ -30,7 +30,7 @@ static void exercise(const fs::path& dir) {
         require(f.outfits.size() == 13);
         for (int s = 0; s < 10; ++s) {
             require(f.outfits[s].id == "c0" + std::to_string(s));
-            check(dir, f.id, f.outfits[s]);
+            check(initial, dir, f.id, f.outfits[s]);
         }
         for (int s = 10; s < 13; ++s) {
             const auto& o = f.outfits[s];

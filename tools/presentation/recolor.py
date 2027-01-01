@@ -301,7 +301,7 @@ def main(argv=None):
     parser.add_argument("--update", type=Path, required=True, help="extracted update")
     parser.add_argument("--out", type=Path, help="write fighters/<fighter>/<slot>/ here")
     parser.add_argument("--sheet", type=Path, help="write a picture of each fighter's old and new outfits here")
-    parser.add_argument("--all", action="store_true", help="complete roster, requires --out <folder>/review and no --fighter; writes roster.json and outfits.txt next to review/")
+    parser.add_argument("--all", action="store_true", help="complete roster, requires --out <folder>/review and no --fighter; writes roster.json, parts.txt and outfits.txt next to review/")
     parser.add_argument("--fighter", action="append", help="only this one. Can be given again")
     args = parser.parse_args(argv)
     try:
@@ -313,7 +313,9 @@ def main(argv=None):
             need(args.out and args.out.name == "review", "--all", "needs --out <folder>/review")
             manifest_path = args.out.parent / "roster.json"
             list_path = args.out.parent / "outfits.txt"
+            parts_path = args.out.parent / "parts.txt"
             check_output(manifest_path)
+            check_output(parts_path)
             check_output(list_path)
         rows = recipes()
         known = outfits.NAMES if args.all else rows
@@ -329,11 +331,15 @@ def main(argv=None):
             fighters = manifest["fighters"]
             need(len(fighters) == len(order) and {row["name"] for row in fighters.values()} == set(order),
                  "--all", "incomplete roster")
-            lines = ["s4-outfits-1"]
+            lines, parts = ["s4-outfits-1"], ["s4-parts-1"]
             for code, row in sorted(fighters.items(), key=lambda item: order.index(item[1]["name"])):
                 need(set(row["outfits"]) == {f"c{i:02}" for i in range(outfits.LEAST)}, code, "incomplete outfits")
                 lines += [f"{code}\t{row['name']}\t{slot}" for slot in sorted(row["outfits"])]
+                # Both portraits are in one bundle. What each file was made for is its own record, not where it is.
+                parts += [f"{code}\t{slot}\t{kind}\t{files[part]['for']}" for slot, files in sorted(row["outfits"].items())
+                          for kind, part in (("model", "costume"), ("select", "portrait"), ("stock", "stock"), ("results", "portrait"))]
             publish(manifest_path, json.dumps(manifest, indent=1).encode("utf-8"))
+            publish(parts_path, ("\n".join(parts) + "\n").encode("utf-8"))
             publish(list_path, ("\n".join(lines) + "\n").encode("utf-8"))
     except (Invalid, roster.Invalid, OSError) as error:
         print(f"Cannot be used. {error}", file=sys.stderr)

@@ -47,6 +47,13 @@ class Preview(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return [line.split("\t", 6)[-1] for line in result.stdout.splitlines()]
 
+    def test_pictures_are_files(self):
+        # The menus have IDs. Only this private tool turns them into the files it draws from.
+        review = self.listing.resolve().parent / "review" / "fighters" / "One"
+        screen = self.labels("a a .,right a,a")
+        self.assertIn((review / "c00" / "portrait.zip").as_posix(), screen)
+        self.assertNotIn("One/c00/portrait", screen)
+
     def test_practice(self):
         screen = self.labels("practice .,r down right down down down right")
         for label, value in (("P1 damage", "10%"), ("P2 damage", "1%"), ("> CPU tech", "In place")):

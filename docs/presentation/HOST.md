@@ -7,7 +7,7 @@ picture. The game itself does not call any of it yet.
 
 | File | What it holds |
 |---|---|
-| [host_files.h](../../game/presentation/host_files.h) | `FileOptions` and `FileCatalog`: settings, tag outfits and the outfit list |
+| [host_files.h](../../game/presentation/host_files.h) | `FileOptions` and `FileCatalog`: settings, tag outfits, and the outfits with their files and team colors |
 | [fighter_screen.h](../../game/presentation/fighter_screen.h) | `fighter_screen`: every layer, portrait, stock and text with its place |
 | [screen.py](../../tools/presentation/screen.py) | Plays presses on the menus and draws the result |
 
@@ -29,8 +29,35 @@ if (menus.place() == Place::Fighters) draw(fighter_status(preview(menus)));     
 - **A damaged file** counts as none. **Storage that fails** keeps the game going, and `failed` says so. The outfits hold for the
   session and wait. Every later save tries them again, and so does `retry()`. Options do the same with `save()`.
 - **Vanilla** makes no file and no folder.
-- **The outfit list** comes from [recolor.py](RECOLORS.md) with `--all` and `--out private/full/review`. Keep the list beside `review/`. Fighter and slot IDs allow ASCII letters, digits, underscores and dashes. Missing files are skipped. Reopen the screen if its selected outfit changes on disk and the sprite list comes back empty.
+- **The outfit list** comes from [recolor.py](RECOLORS.md) with `--all` and `--out private/full/review`. Keep the lists beside `review/`. Fighter and slot IDs allow ASCII letters, digits, underscores and dashes. Missing files are skipped. Reopen the screen if its selected outfit changes on disk and the sprite list comes back empty.
 - **Keep profiles private.** The names on disk are reversible. Pass a dedicated Legacy folder under `private/` or outside the checkout. Use single-line preview tags without tabs.
+
+## Installed outfits
+
+```cpp
+menus.open({fighters, stages, options, replays}, setup);    // reads the lists
+const OutfitBinding binding(fighters.installed());          // right after it, from the same reading
+
+const auto looks = binding.bind(menus);                     // when a match starts, next to match_settings()
+if (looks.pair) load(fighters.resolve(looks.pair->seat(port).model));
+```
+
+| Beside `review/` | Each row, between tabs | Without it |
+|---|---|---|
+| `outfits.txt` | `Fx`, `Fox`, `c03` | No outfits |
+| `parts.txt`, from `recolor.py --all` | `Fx`, `c03`, `model`, `Fx/c03`. Also `select`, `stock` and `results`. The last column is the slot the file was made for | An older folder. A file's place is all there is to go by, so a file copied to the wrong slot is not noticed |
+| `teams.txt`, written by hand | `Fx`, `c03`, `red`. Also `blue` and `green` | No team colors |
+
+The first lines are `s4-outfits-1`, `s4-parts-1` and `s4-teams-1`.
+
+- **File IDs are not paths.** `Fx/c03/stock` says nothing about the PC. `resolve(id)` gives the path to whoever loads it, and
+  nothing for an unknown ID or a file that is gone or has become a link. Do not put its answer into a snapshot, log or session.
+- **A slot is offered only if `OutfitBinding` takes it.** One with a missing file, a part without a record or with two, files made
+  for another slot, or two rows in `outfits.txt` is passed over, and the others stay.
+- **Team colors** are only for teams without glow. A slot without a row, or with more than one, is not offered for any color.
+  It can still be worn otherwise. No team color is known yet: nobody has recorded which slots stand for which team.
+- **A damaged `parts.txt`** opens nothing, as it cannot vouch for any slot. A damaged `teams.txt` gives no colors.
+- **`findings()`** says what was passed over, by fighter and slot only.
 
 Positions are in the units of `mod/menus/layers/layout.json`. The grid is the one of the v9 design, with 58 fighters instead of 56.
 

@@ -114,6 +114,12 @@ int main(int count, char** words) {
                   menus.place() == Place::Fighters ? fighter_screen(menus.fighters(), list, name) : other_screen(preview(menus), info);
     if (menus.place() == Place::Fighters && !screen.empty()) screen.push_back(fighter_status(preview(menus)));
     if (screen.empty()) return std::fputs("Nothing to draw. A game runs, or the outfit list changed.\n", stderr), 1;
-    for (const auto& s : screen)
+    for (auto& s : screen) {
+        if (s.kind == Sprite::Portrait || s.kind == Sprite::Stock) {        // screen.py draws from the file itself
+            const auto file = fighters.resolve(s.id);
+            if (!file) return std::fputs("Nothing to draw. An outfit's file is gone.\n", stderr), 1;
+            s.id = file->generic_string();
+        }
         std::printf("%d\t%d\t%g\t%g\t%g\t%g\t%s\n", s.kind, s.port, s.x, s.y, s.w, s.h, s.id.c_str());
+    }
 }
