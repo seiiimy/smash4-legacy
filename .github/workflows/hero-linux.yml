@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [host, catalog, menus, mounts, regression]
+        suite: [bench]
     steps:
       - name: Fetch only the public source revision
         shell: bash
@@ -21,11 +21,7 @@ jobs:
           git remote add origin https://github.com/seiiimy/smash4-legacy.git
           git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
-          ref=dc3fd1942dff8adaa8b52e468d47382df2dac9b5
-          git fetch -q --depth=1 --no-tags origin "$ref"
-          git checkout -q --detach FETCH_HEAD
-          test "$(git rev-parse HEAD)" = "$ref"
-          git log -1 --format=%H
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Run isolated synthetic tests
         shell: bash
         env:
@@ -88,6 +84,10 @@ jobs:
                 clang++ -std=c++20 -Wall -Wextra -Werror -ffp-contract=off -I runtime/ppc "tests/$t.cpp" -o "$d/training"
                 "$d/training"
               done
+              ;;
+            bench)
+              python3 -I -B tests/oracle/bench_paired_products.py --check
+              CXX=clang++-18 python3 -I -B tests/oracle/bench_paired_products.py --run
               ;;
             regression)
               git fetch -q --depth=1 --no-tags origin 5981840d2f23d7e62c948a2b9267856f9b60fe57

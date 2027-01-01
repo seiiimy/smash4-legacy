@@ -94,7 +94,7 @@ static inline double wide_mac(double a, double k, double b) {
 
 class Emitter:
     def __init__(self, program, *, widened_single=False, multi_transfer=False, batch_reverse=False,
-                 adjacent_psq_stores=False, adjacent_psq_loads=False):
+                 adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False):
         self.p = program
         self.widened_single = widened_single
         self.multi_transfer = multi_transfer
@@ -106,6 +106,8 @@ class Emitter:
         if adjacent_psq_loads:
             self.adjacent_ops.add("psq_l")
         self.adjacent_sites = {"psq_st": 0, "psq_l": 0}
+        self.paired_products = paired_products
+        self.product_sites = 0
         self.wide = set()
         self.uses_wide_mac = False
         self.used = set()        # functions named in the current file
@@ -151,6 +153,22 @@ class Emitter:
         kind = "loads" if first.op == "psq_l" else "stores"
         return f'ppc::adjacent_psq_{kind}<{descending}>(c, m, {low}, {a["fd"]}, {b["fd"]});'
 
+    @staticmethod
+    def _products(first, second, last):
+        if second is None or last is None or second.op != "ps_mul" or last.op != "ps_add":
+            return None
+        if first.rc or second.rc or last.rc:
+            return None
+        x, y, z = first.f, second.f, last.f
+        if x["fb"] or y["fb"] or z["fc"]:  # unused fields
+            return None
+        d, e = x["fd"], y["fd"]
+        if d in (e, y["fa"], y["fc"]) or {z["fa"], z["fb"]} != {d, e}:
+            return None
+        reverse = "true" if z["fa"] == e else "false"
+        return (f'ppc::try_paired_products<{reverse}>(c, {d}, {e}, {z["fd"]}, '
+                f'{x["fa"]}, {x["fc"]}, {y["fa"]}, {y["fc"]})')
+
     # ---- one function ----
     def function(self, index):
         self.wide.clear()
@@ -192,6 +210,22 @@ class Emitter:
                     bad.append(a)
                 out.append("  ppc::fatal(c, \"undecodable instruction\", %s);" % hexs(a))
                 continue
+            if (self.paired_products and i.op == "ps_mul" and a + 8 < hi
+                    and a + 4 not in labels and a + 8 not in labels):
+                pos = (a-lo)//4
+                attempt = self._products(i, code[pos+1][1], code[pos+2][1])
+                if attempt:
+                    self.product_sites += 1
+                    out.append(f"  if (!{attempt}) {{")
+                    # Scalar fallback keeps both addend order and every intermediate.
+                    # The same three destinations become widened on the fast path.
+                    for addr, op in ((a, i), next(instructions), next(instructions)):
+                        out.append("    " + self.insn(addr, op))
+                        if self.widened_single:
+                            self.wide.add(op.f["fd"])
+                        last = op
+                    out.append("  }")
+                    continue
             if i.op in self.adjacent_ops and a + 4 < hi and a + 4 not in labels:
                 pair = self._adjacent_transfers(i, code[(a-lo)//4 + 1][1])
                 if pair:

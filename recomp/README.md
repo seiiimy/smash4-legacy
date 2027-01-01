@@ -81,3 +81,28 @@ with its reference, write the seven rows to a separate private file with
 start, seat, trial, step and changed-prediction flag. Leave the standard
 driver output unchanged. Discard timings from this instrumented build and
 compare speed only on separate uninstrumented runs.
+
+### Independent paired products
+
+`--paired-products` opts into packing two independent `ps_mul` operations
+and a `ps_add` consuming both products. Only non-recording instructions
+in a single basic block qualify. Each product rounds to binary32 before
+the addition. The generated unit retains all three scalar instructions
+for unsupported targets, unsuitable operands and host modes. Use strict
+floating-point settings with contraction disabled. Build for AVX only on
+hosts that support it. No default compiler options change.
+
+`paired_product_sites` in `report.json` counts eligible groups. To count
+actual attempts define `S4_COUNT_PAIRED_PRODUCTS` consistently across
+generated units and inspect `ppc::paired_product_counts.fast` and
+`.fallback` on the simulation thread. Disable counters for timings.
+
+Run the synthetic emitter tests and the three standalone native comparisons
+on Linux x86-64 with AVX and Clang 18. No game files are needed.
+
+    python3 -B tests/oracle/test_paired_products.py -v
+    CXX=clang++-18 python3 -B tests/oracle/test_paired_products.py --native
+
+Use a separate private output directory for opt-in builds. Keep this
+experiment off in release builds pending matched full-game replay,
+seven-step correction and timing checks.
