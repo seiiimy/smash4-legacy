@@ -80,10 +80,17 @@ public:
                 if (input.plugged[i]) actions |= input.pressed[i];
             if (actions) feedback.clear();
             if (actions == MENU_NEXT || actions == MENU_PREVIOUS) {
-                if (actions == MENU_NEXT)
+                if (actions == MENU_NEXT) {
                     feedback = save(mode, 0) ? "Saved" : "Save failed";
-                else
-                    feedback = load(mode, 0) == gameplay::Training::Loaded::Missing ? "Unavailable" : "Restored";
+                } else {
+                    using Loaded = gameplay::Training::Loaded;
+                    switch (load(mode, 0)) {
+                    case Loaded::Missing: feedback = "Unavailable"; break;
+                    case Loaded::Failed: feedback = "Restore failed"; break;
+                    case Loaded::Checkpoint:
+                    case Loaded::Replayed: feedback = "Restored"; break;
+                    }
+                }
                 return Event::Preview;
             }
         }

@@ -13,7 +13,7 @@ bool shield[2] = {};       // a switch in the host, so no restore turns it off
 std::map<uint64_t, State> kept;
 driver::Pads last;
 uint64_t steps = 0;
-bool fail_start = false, fail_step = false;
+bool fail_start = false, fail_step = false, bad_hash = false;
 struct Boot {
     std::string image, game, saves, outfits;
     uint64_t ticks;
@@ -51,7 +51,7 @@ Step step(const Pads& pads) {
 }
 uint64_t frame() { return toy::now.frame; }
 uint32_t pictures() { return uint32_t(toy::now.frame); }
-Hashes hashes() { return {toy::now.sum, 0, 0, 0}; }
+Hashes hashes() { return {toy::now.sum ^ uint64_t(toy::bad_hash), 0, 0, 0}; }
 void capture() { toy::kept[toy::now.frame] = toy::now; while (toy::kept.size() > size_t(MOST_CAPTURES)) toy::kept.erase(toy::kept.begin()); }
 bool restore(uint64_t n) {
     if (!toy::kept.contains(n)) return false;
@@ -530,6 +530,18 @@ void visible_session() {
         CHECK(has("20%"));
         tap(PAD_Y);
         CHECK(has("Restored") && has("10%") && r.host.history_clears == 1);
+        // Force the replay path and retry the same slot without reopening.
+        toy::kept.clear();
+        for (bool* failure : {&toy::fail_start, &toy::fail_step, &toy::bad_hash}) {
+            *failure = true;
+            tap(PAD_Y);
+            *failure = false;
+            CHECK(has("Restore failed") && !has("Restored") && !has("Unavailable"));
+            CHECK(has("Paused") && has("X Save   Y Restore   Slot 1"));
+            tap(PAD_Y);
+            CHECK(has("Restored") && !has("Restore failed") && has("10%"));
+            CHECK(toy::now.percent[0] == 10 && driver::frame() == 1);
+        }
         CHECK(s.frame(offline, r.held) == Step::Frozen && driver::frame() == 1);
         pad.buttons = PAD_B;
         CHECK(s.menu(offline, r.held) == Event::Back && s.screen(offline).empty());
