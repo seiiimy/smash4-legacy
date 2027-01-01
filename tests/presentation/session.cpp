@@ -14,7 +14,6 @@ extern "C" {
 int fork(void);
 int execl(const char*, const char*, ...);
 int waitpid(int, int*, int);
-[[noreturn]] void _exit(int);
 }
 #endif
 
@@ -267,7 +266,7 @@ int restart(const fs::path& folder) {
     if (pid < 0) return -1;
     if (!pid) {
         execl(self.c_str(), self.c_str(), "again", folder.c_str(), static_cast<char*>(nullptr));
-        _exit(127);
+        std::_Exit(127);
     }
     int status = 0;
     while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) return -1;
