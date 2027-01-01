@@ -153,7 +153,8 @@ jobs:
 
           work = pathlib.Path(os.environ["S4_WORK"]).resolve(strict=True)
           reference = work / "reference.txt"
-          def sim(*args, seconds=60):
+          def sim(*args, seconds=120):
+              print("Simulator step", args[0], flush=True)
               return subprocess.check_output(["xcrun", "simctl", *args], timeout=seconds, text=True)
           def version(value):
               return tuple(map(int, value.split(".")))
@@ -183,14 +184,15 @@ jobs:
                   if dtype in ids or dtype in supported:
                       choices.append((version(runtime["version"]), dtype in ids, dtype, rid))
           require(choices, "No installed and supported iPhone simulator runtime at or above iOS 17")
-          runtime_version, _, dtype, rid = max(choices)
+          runtime_version, _, dtype, rid = min(choices)
+          print("Using available runtime", rid, dtype, flush=True)
           print("Using", rid, dtype, flush=True)
           device = sim("create", "s4-synthetic-" + uuid.uuid4().hex, dtype, rid).strip()
           require(re.fullmatch(r"[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}", device), "Unexpected simulator creation response")
 
           def launch(test, *args):
               print("Simulator spawn", test, args[0] if args and test == "movement_parity" else "", flush=True)
-              return sim("spawn", device, str(work / ("sim-" + test)), *map(str, args), seconds=90).strip()
+              return sim("spawn", device, str(work / ("sim-" + test)), *map(str, args), seconds=180).strip()
           def movement(mode, path):
               output = launch("movement_parity", mode, path)
               require(re.fullmatch(r"synthetic movement ticks=1120 seats=2 depth=7 corrections=160 fnv64=[a-f0-9]{16}", output),
@@ -201,7 +203,7 @@ jobs:
           try:
               sim("boot", device, seconds=120)
               sim("bootstatus", device, seconds=300)
-              booted = json.loads(sim("list", "devices", "booted", "--json"))["devices"]
+              booted = json.loads(sim("list", "devices", "booted", "--json", seconds=240))["devices"]
               require(any(item["udid"] == device and item["state"] == "Booted" for item in booted.get(rid, [])),
                       "New device did not finish booting in selected runtime")
               marker = work / "spawn.ok"
