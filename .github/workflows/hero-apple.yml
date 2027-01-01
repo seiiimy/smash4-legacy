@@ -1,0 +1,201 @@
+name: Synthetic Apple silicon and Linux engine comparison
+"on":
+  push:
+    branches: [hero/verify-apple-352]
+permissions: {}
+jobs:
+  linux_x64:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      fixture: ${{ steps.guest.outputs.fixture }}
+      fixture_sha: ${{ steps.guest.outputs.fixture_sha }}
+      neutral: ${{ steps.verify.outputs.neutral }}
+      exchange: ${{ steps.verify.outputs.exchange }}
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      GIT_TERMINAL_PROMPT: "0"
+      TARGET: linux-x64
+    steps:
+      - name: Fetch the public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = "Linux x86_64"
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # Python 3.10+ supports the fixture scripts' Path.write_text(newline=...).
+          chosen=
+          for bin in "$RUNNER_TOOL_CACHE"/Python/3.12.*/x64/bin /opt/homebrew/opt/python@3.12/libexec/bin /opt/homebrew/bin /usr/bin; do
+            if [ -x "$bin/python3" ] && "$bin/python3" -c 'import sys,platform; sys.exit(not (sys.version_info >= (3,10) and platform.machine() == "x86_64"))'; then
+              chosen="$bin/python3"
+              break
+            fi
+          done
+          test -n "$chosen" || { echo "Missing native Python 3.10+"; exit 1; }
+          echo "PY=$chosen" >> "$GITHUB_ENV"
+          clang++ --version
+          cmake --version
+      - name: Build only the source-controlled guest with Ubuntu's cross compiler
+        shell: bash
+        id: guest
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-powerpc-linux-gnu
+          powerpc-linux-gnu-gcc --version
+          b=build/driver-fixture
+          mkdir -p "$b"
+          "$PY" tests/os/imports.py tests/driver/guest.c > "$b/imports.S"
+          powerpc-linux-gnu-gcc -mcpu=750 -mhard-float -fno-pie -fno-asynchronous-unwind-tables \
+            -O2 -ffreestanding -fno-pic -fno-stack-protector -fno-jump-tables -ffp-contract=off -w \
+            -nostdlib -msdata=none -static -no-pie -Wl,--emit-relocs,--build-id=none \
+            -T tests/program/link.ld -Wl,-e,entry tests/driver/guest.c "$b/imports.S" -o "$b/guest.elf"
+          "$PY" tests/program/to_rpx.py "$b/guest.elf" "$b/guest.rpx"
+          "$PY" - <<'PYCODE'
+          import hashlib, os, pathlib
+          data = pathlib.Path("build/driver-fixture/guest.rpx").read_bytes()
+          if not 0 < len(data) <= 49152:
+              raise SystemExit("Unexpected size for the synthetic guest")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              print("fixture=" + data.hex(), file=f)
+              print("fixture_sha=" + hashlib.sha256(data).hexdigest(), file=f)
+          PYCODE
+      - name: Recompile synthetic test and link only the headless engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          b="$PWD/build/driver-fixture"
+          "$PY" --version
+          "$PY" recomp/recomp.py "$b/guest.rpx" "$b/gen" --jobs 1
+          cmake -S . -B "$b/out" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DS4_GENERATED="$b/gen" -DS4_CHECK_RETURNS=ON -DS4_REVISION="$GITHUB_SHA"
+          cmake --build "$b/out" --target headless --parallel 2
+      - name: Verify repeated local traces
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$PY" - <<'PYCODE'
+          import hashlib, json, os, pathlib, sys
+          sys.path.insert(0, "tests/release")
+          import platform_fixture as fx
+          target = os.environ["TARGET"]
+          rev = os.environ["GITHUB_SHA"]
+          out = pathlib.Path("build/fixture-pairs")
+          fx.collect(pathlib.Path("build/driver-fixture/out/headless").resolve(strict=True), out, rev)
+          result = fx.compare(out, rev)
+          if (fx.host() != target or result["platforms"] != [target] or result["scope"] != "synthetic"
+                  or result["release_authorized"] is not False or result["revision"] != rev
+                  or result["paired_frames"] != 600 or result["reference_comparisons"] != 0
+                  or fx.CASES != ("neutral", "exchange") or fx.FRAMES != 300):
+              raise SystemExit("Unexpected synthetic host, scope or coverage")
+          print(json.dumps(result, sort_keys=True))
+          for case in fx.CASES:
+              # tests/release/audit.py::traces strips only compiler and platform labels.
+              meta, rows = fx.replay.read_trace(out / "traces" / target / (case + "-0.txt"), 0, 300, 0)
+              normalized = ({**meta, "platform": "", "build": ""}, rows)
+              raw = json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode("ascii")
+              digest = hashlib.sha256(raw).hexdigest()
+              print(target, case, len(rows), "frames", digest)
+              with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                  print(case + "=" + digest, file=f)
+          PYCODE
+  apple_arm64:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: macos-15
+    timeout-minutes: 25
+    needs: linux_x64
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      GIT_TERMINAL_PROMPT: "0"
+      TARGET: mac-arm64
+    steps:
+      - name: Fetch the public commit without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = "Darwin arm64"
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          # Python 3.10+ supports the fixture scripts' Path.write_text(newline=...).
+          chosen=
+          for bin in "$RUNNER_TOOL_CACHE"/Python/3.12.*/arm64/bin /opt/homebrew/opt/python@3.12/libexec/bin /opt/homebrew/bin /usr/bin; do
+            if [ -x "$bin/python3" ] && "$bin/python3" -c 'import sys,platform; sys.exit(not (sys.version_info >= (3,10) and platform.machine() == "arm64"))'; then
+              chosen="$bin/python3"
+              break
+            fi
+          done
+          test -n "$chosen" || { echo "Missing native Python 3.10+"; exit 1; }
+          echo "PY=$chosen" >> "$GITHUB_ENV"
+          clang++ --version
+          cmake --version
+      - name: Recover only the synthetic PowerPC fixture
+        shell: bash
+        env:
+          HEX_GUEST: ${{ needs.linux_x64.outputs.fixture }}
+          EXPECTED_SHA: ${{ needs.linux_x64.outputs.fixture_sha }}
+        run: |
+          set -euo pipefail
+          "$PY" - <<'PYCODE'
+          import hashlib, os, pathlib
+          data = bytes.fromhex(os.environ["HEX_GUEST"])
+          if not 0 < len(data) <= 49152 or hashlib.sha256(data).hexdigest() != os.environ["EXPECTED_SHA"]:
+              raise SystemExit("Synthetic guest missing or changed")
+          out = pathlib.Path("build/driver-fixture")
+          out.mkdir(parents=True)
+          (out / "guest.rpx").write_bytes(data)
+          PYCODE
+      - name: Recompile synthetic test and link only the headless engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          b="$PWD/build/driver-fixture"
+          "$PY" --version
+          "$PY" recomp/recomp.py "$b/guest.rpx" "$b/gen" --jobs 1
+          cmake -S . -B "$b/out" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DS4_GENERATED="$b/gen" -DS4_CHECK_RETURNS=ON -DS4_REVISION="$GITHUB_SHA"
+          cmake --build "$b/out" --target headless --parallel 2
+      - name: Verify repeated local traces and compare both scripts to Linux
+        id: verify
+        shell: bash
+        env:
+          REF_NEUTRAL: ${{ needs.linux_x64.outputs.neutral }}
+          REF_EXCHANGE: ${{ needs.linux_x64.outputs.exchange }}
+        run: |
+          set -euo pipefail
+          "$PY" - <<'PYCODE'
+          import hashlib, json, os, pathlib, sys
+          sys.path.insert(0, "tests/release")
+          import platform_fixture as fx
+          target = os.environ["TARGET"]
+          rev = os.environ["GITHUB_SHA"]
+          out = pathlib.Path("build/fixture-pairs")
+          fx.collect(pathlib.Path("build/driver-fixture/out/headless").resolve(strict=True), out, rev)
+          result = fx.compare(out, rev)
+          if (fx.host() != target or result["platforms"] != [target] or result["scope"] != "synthetic"
+                  or result["release_authorized"] is not False or result["revision"] != rev
+                  or result["paired_frames"] != 600 or result["reference_comparisons"] != 0
+                  or fx.CASES != ("neutral", "exchange") or fx.FRAMES != 300):
+              raise SystemExit("Unexpected synthetic host, scope or coverage")
+          print(json.dumps(result, sort_keys=True))
+          for case in fx.CASES:
+              # tests/release/audit.py::traces strips only compiler and platform labels.
+              meta, rows = fx.replay.read_trace(out / "traces" / target / (case + "-0.txt"), 0, 300, 0)
+              normalized = ({**meta, "platform": "", "build": ""}, rows)
+              raw = json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode("ascii")
+              digest = hashlib.sha256(raw).hexdigest()
+              print(target, case, len(rows), "frames", digest)
+              if digest != os.environ["REF_" + case.upper()]:
+                  raise SystemExit("Missing or mismatched Linux reference for " + case)
+          print("PASS synthetic only: 600 frames across Linux x64 and macOS ARM64, two runs per script per host")
+          PYCODE
