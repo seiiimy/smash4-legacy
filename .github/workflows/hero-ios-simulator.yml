@@ -1,0 +1,232 @@
+name: Synthetic movement and training on iOS Simulator
+"on":
+  push:
+    branches: [hero/verify-ios-363]
+permissions: {}
+env:
+  SOURCE_SHA: "27d66bcc389e28a50574cafd091a1b2261bcf4b7"
+  GIT_TERMINAL_PROMPT: "0"
+  PYTHONDONTWRITEBYTECODE: "1"
+jobs:
+  linux_x64:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      movement: ${{ steps.native.outputs.movement }}
+      source: ${{ steps.native.outputs.source }}
+    steps:
+      - name: Fetch exactly the reviewed public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = "Linux x86_64"
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$SOURCE_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git log -1 --format=%H
+          python3 --version
+          python3 -c 'import platform,sys;sys.exit(not (sys.version_info >= (3,9) and platform.machine()=="x86_64"))'
+          clang++ --version
+      - name: Run Linux x64 native reference
+        shell: bash
+        id: native
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d "$RUNNER_TEMP/s4sim.XXXXXXXX")"
+          echo "S4_WORK=$d" >> "$GITHUB_ENV"
+          for test in training_boot movement_parity; do
+            clang++ -O2 -std=c++20 -ffp-contract=off -Iruntime/ppc "tests/game/$test.cpp" -o "$d/$test"
+          done
+          "$d/training_boot" | tee "$d/training.txt"
+          grep -Fx 'PASS synthetic training boot options and replay' "$d/training.txt"
+          "$d/movement_parity" --write "$d/reference.txt"
+          "$d/movement_parity" --compare "$d/reference.txt"
+          python3 - "$d/reference.txt" <<'PYCODE'
+          import hashlib, os, pathlib, re, sys
+          data = pathlib.Path(sys.argv[1]).read_bytes()
+          rows = data.splitlines()
+          if len(rows) != 2240 or any(not re.fullmatch(rb"[0-9a-f]{8}( [0-9a-f]{8}){16}", r)
+                  or int(r[:8], 16) != n // 2 or int(r[9:17], 16) != n % 2 for n, r in enumerate(rows)):
+              raise SystemExit("Malformed or incomplete two-seat reference")
+          digest = hashlib.sha256(data).hexdigest()
+          print("native movement 1120 ticks, 2240 rows, 17 fields, SHA256", digest)
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("movement=" + digest, file=out)
+              print("source=" + os.environ["SOURCE_SHA"], file=out)
+          PYCODE
+  ios_simulator:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: macos-15
+    timeout-minutes: 20
+    needs: linux_x64
+    env:
+      REF_SHA: ${{ needs.linux_x64.outputs.movement }}
+      REF_REV: ${{ needs.linux_x64.outputs.source }}
+    steps:
+      - name: Fetch exactly the reviewed public source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -sm)" = "Darwin arm64"
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$SOURCE_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          git log -1 --format=%H
+          python3 --version
+          python3 -c 'import platform,sys;sys.exit(not (sys.version_info >= (3,9) and platform.machine()=="arm64"))'
+          clang++ --version
+          test "$SOURCE_SHA" = "$REF_REV"
+          test "${#REF_SHA}" -eq 64
+      - name: Run macOS ARM64 native reference and compare to Linux
+        shell: bash
+        id: native
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d "$RUNNER_TEMP/s4sim.XXXXXXXX")"
+          echo "S4_WORK=$d" >> "$GITHUB_ENV"
+          for test in training_boot movement_parity; do
+            clang++ -O2 -std=c++20 -ffp-contract=off -Iruntime/ppc "tests/game/$test.cpp" -o "$d/$test"
+          done
+          "$d/training_boot" | tee "$d/training.txt"
+          grep -Fx 'PASS synthetic training boot options and replay' "$d/training.txt"
+          "$d/movement_parity" --write "$d/reference.txt"
+          "$d/movement_parity" --compare "$d/reference.txt"
+          python3 - "$d/reference.txt" <<'PYCODE'
+          import hashlib, os, pathlib, re, sys
+          data = pathlib.Path(sys.argv[1]).read_bytes()
+          rows = data.splitlines()
+          if len(rows) != 2240 or any(not re.fullmatch(rb"[0-9a-f]{8}( [0-9a-f]{8}){16}", r)
+                  or int(r[:8], 16) != n // 2 or int(r[9:17], 16) != n % 2 for n, r in enumerate(rows)):
+              raise SystemExit("Malformed or incomplete two-seat reference")
+          digest = hashlib.sha256(data).hexdigest()
+          print("native movement 1120 ticks, 2240 rows, 17 fields, SHA256", digest)
+          if digest != os.environ["REF_SHA"]:
+              raise SystemExit("Native Linux and macOS movement traces disagree")
+          PYCODE
+      - name: Compile and inspect ARM64 iOS Simulator tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          xcrun --sdk iphonesimulator clang++ --version
+          xcrun simctl help spawn
+          sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          d="$S4_WORK"
+          cat > "$d/target.h" <<'HEADER'
+          #include <TargetConditionals.h>
+          #if !TARGET_OS_SIMULATOR || !TARGET_OS_IOS || !defined(__aarch64__) || !__is_target_environment(simulator)
+          #error Expected an ARM64 iOS Simulator target
+          #endif
+          HEADER
+          cat > "$d/smoke.cpp" <<'CPP'
+          #include <cstdio>
+          int main(int argc, char** argv) {
+              if (argc != 2) return 2;
+              std::FILE* out = std::fopen(argv[1], "wb");
+              if (!out) { std::perror("simulator scratch"); return 3; }
+              if (std::fputs("simulator-io-ok\n", out) == EOF || std::fclose(out)) return 4;
+              std::puts("PASS simulator spawn and scratch write");
+          }
+          CPP
+          for test in smoke training_boot movement_parity; do
+            src="tests/game/$test.cpp"
+            if [ "$test" = smoke ]; then src="$d/smoke.cpp"; fi
+            xcrun --sdk iphonesimulator clang++ -target arm64-apple-ios17.0-simulator -isysroot "$sdk" \
+              -std=c++20 -O2 -ffp-contract=off -Iruntime/ppc -include "$d/target.h" "$src" -o "$d/sim-$test"
+            test "$(xcrun lipo -archs "$d/sim-$test")" = arm64
+            xcrun vtool -show-build "$d/sim-$test" | tee "$d/$test.build"
+            grep -Eiq '^[[:space:]]*platform[[:space:]]+IOSSIMULATOR[[:space:]]*$' "$d/$test.build"
+            grep -Eq '^[[:space:]]*minos[[:space:]]+17\.0(\.0)?[[:space:]]*$' "$d/$test.build"
+          done
+      - name: Boot a disposable iPhone simulator and check its CLI output
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCODE'
+          import hashlib, json, os, pathlib, re, subprocess, uuid
+
+          work = pathlib.Path(os.environ["S4_WORK"]).resolve(strict=True)
+          reference = work / "reference.txt"
+          def sim(*args, seconds=60):
+              return subprocess.check_output(["xcrun", "simctl", *args], timeout=seconds, text=True)
+          def version(value):
+              return tuple(map(int, value.split(".")))
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          # Use only an already-installed iOS runtime. Never boot or modify a pre-existing device.
+          runtimes = json.loads(sim("list", "runtimes", "--json"))["runtimes"]
+          available = json.loads(sim("list", "devices", "available", "--json"))["devices"]
+          devices = json.loads(sim("list", "devicetypes", "--json"))["devicetypes"]
+          choices = []
+          for runtime in runtimes:
+              rid = runtime["identifier"]
+              if not rid.startswith("com.apple.CoreSimulator.SimRuntime.iOS-"):
+                  continue
+              print("iOS runtime", runtime["version"], runtime.get("buildversion"), "available", runtime.get("isAvailable"), flush=True)
+              if not runtime.get("isAvailable") or version(runtime["version"]) < (17, 0):
+                  continue
+              # Prefer a type already paired with that runtime, without retaining any existing device ID.
+              ids = {device.get("deviceTypeIdentifier") for device in available.get(rid, [])}
+              supported = {device["identifier"] for device in runtime.get("supportedDeviceTypes", [])}
+              for device in devices:
+                  dtype = device["identifier"]
+                  if not dtype.startswith("com.apple.CoreSimulator.SimDeviceType.iPhone-"):
+                      continue
+                  if dtype in ids or dtype in supported:
+                      choices.append((version(runtime["version"]), dtype in ids, dtype, rid))
+          require(choices, "No installed and supported iPhone simulator runtime at or above iOS 17")
+          runtime_version, _, dtype, rid = max(choices)
+          print("Using", rid, dtype, flush=True)
+          device = sim("create", "s4-synthetic-" + uuid.uuid4().hex, dtype, rid).strip()
+          require(re.fullmatch(r"[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}", device), "Unexpected simulator creation response")
+
+          def launch(test, *args):
+              print("Simulator spawn", test, args[0] if args and test == "movement_parity" else "", flush=True)
+              return sim("spawn", device, str(work / ("sim-" + test)), *map(str, args), seconds=90).strip()
+          def movement(mode, path):
+              output = launch("movement_parity", mode, path)
+              require(re.fullmatch(r"synthetic movement ticks=1120 seats=2 depth=7 corrections=160 fnv64=[a-f0-9]{16}", output),
+                      "Unexpected movement summary: " + output[:200])
+              print(output, flush=True)
+              return output
+
+          try:
+              sim("boot", device, seconds=120)
+              sim("bootstatus", device, seconds=300)
+              booted = json.loads(sim("list", "devices", "booted", "--json"))["devices"]
+              require(any(item["udid"] == device and item["state"] == "Booted" for item in booted.get(rid, [])),
+                      "New device did not finish booting in selected runtime")
+              marker = work / "spawn.ok"
+              require(launch("smoke", marker) == "PASS simulator spawn and scratch write"
+                      and marker.read_bytes() == b"simulator-io-ok\n", "Simulator CLI spawn or shared scratch unavailable")
+              training = launch("training_boot")
+              require(training == "PASS synthetic training boot options and replay", "Missing simulator training result")
+              print(training, flush=True)
+              # Read a host-generated trace first so a discrepancy identifies the first tick and field.
+              first = movement("--compare", reference)
+              output = work / "ios.txt"
+              second = movement("--write", output)
+              require(first == second, "Simulator runs disagree")
+              actual = output.read_bytes()
+              digest = hashlib.sha256(actual).hexdigest()
+              require(actual == reference.read_bytes() and digest == os.environ["REF_SHA"],
+                      "Simulator output differs from native macOS or Linux reference")
+              print(json.dumps(dict(scope="synthetic-ios-simulator", source=os.environ["SOURCE_SHA"],
+                                    runtime=rid, device_type=dtype, ticks=1120, seats=2, fields=17,
+                                    training_masks=256, movement_sha256=digest,
+                                    physical_device=False, real_match=False, release_authorized=False),
+                               sort_keys=True))
+          finally:
+              try:
+                  subprocess.run(["xcrun", "simctl", "shutdown", device], timeout=60, check=False)
+              finally:
+                  sim("delete", device)
+          PYCODE
