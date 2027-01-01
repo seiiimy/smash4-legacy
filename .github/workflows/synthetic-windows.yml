@@ -15,9 +15,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           git init -q
           git remote add origin https://github.com/seiiimy/smash4-legacy.git
-          git fetch --no-tags --depth=1 origin '892f549e676f36758ba96e123d8000e878caf5aa'
+          git fetch --no-tags --depth=1 origin 'd81086cdca170734597f25ebd60ce637af5118e9'
           git checkout -q --detach FETCH_HEAD
-          if ((git rev-parse HEAD) -ne '892f549e676f36758ba96e123d8000e878caf5aa') { throw 'Revision mismatch' }
+          if ((git rev-parse HEAD) -ne 'd81086cdca170734597f25ebd60ce637af5118e9') { throw 'Revision mismatch' }
       - name: Stage verified compiler and synthetic guest tools in runner temp
         shell: pwsh
         run: |
@@ -47,6 +47,7 @@ jobs:
           Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           $env:PATH = "$tools;$env:PATH"
+          python -B -c "import tempfile,pathlib;d=pathlib.Path(tempfile.gettempdir());print('Temporary directory alias:',d != d.resolve())"
           clang++ --version
           zig version
           foreach ($test in 'tests/test_launcher_profiles.py','tests/driver/test_gc_play.py','tests/driver/test_play_profiles.py') {
