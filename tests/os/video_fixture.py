@@ -44,7 +44,8 @@ def run(program, profile, unavailable):
         for file, data in zip(files, (a, b, raw[:4608], raw[4608:])):
             file.write_bytes(data)
         print("Checking", profile, flush=True)
-        subprocess.run([program, *files, *(["--unavailable"] if unavailable else [])], check=True, timeout=30)
+        # The playback and rollback passes now decode over 500 pictures per profile.
+        subprocess.run([program, *files, *(["--unavailable"] if unavailable else [])], check=True, timeout=120)
 
 
 if __name__ == "__main__":

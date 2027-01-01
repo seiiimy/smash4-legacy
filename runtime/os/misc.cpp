@@ -1087,14 +1087,20 @@ static uint32_t video_picture(Context& c, uint32_t w, uint32_t fb) {
   if (uint64_t(n) + 4 > room - H_HEADER) return H_NO_SPACE;
   const auto* data = ppc::span(p, n, false);
   bool idr = false, sps = false, pps = false, slice = false;
+  uint32_t insert_at = n;
   uint32_t width = rd32(w + 44), height = rd32(w + 48);
   for (uint32_t i = 2; i + 1 < n; ++i) {
     if (data[i] != 1 || data[i - 1] || data[i - 2]) continue;
     const uint8_t type = data[i + 1] & 31;
     if (data[i + 1] & 0x80) return H_BAD_STREAM;
+    // Keep any leading access unit delimiter and incoming SPS ahead
+    // of the parameter sets inserted from guest history.
+    if (type != 9 && insert_at == n)
+      insert_at = i >= 3 && !data[i - 3] ? i - 3 : i - 2;
     if (type == 7) {
       if (!picture_size(Stream{c, p + i + 2, p + n}, width, height)) return H_BAD_STREAM;
       sps = true;
+      insert_at = n;
     }
     if (type == 8) pps = true;
     if (type == 5) idr = true;
@@ -1105,32 +1111,36 @@ static uint32_t video_picture(Context& c, uint32_t w, uint32_t fb) {
   // saved guest history, never a prior picture or a host decoder.
   std::vector<uint8_t> restart;
   const auto prior = rd32(w + 40);
-  if (idr && !sps && !pps && prior >= 4 && prior <= room - H_HEADER) {
+  if (idr && !(sps && pps)) {
+    if (prior < 4 || prior > room - H_HEADER || insert_at == n) return H_BAD_STREAM;
+    restart.insert(restart.end(), data, data + insert_at);
     const auto length = rd32(w + H_HEADER);
     if (length > prior - 4) return H_BAD_STREAM;
     const auto* first = ppc::span(w + H_HEADER + 4, length, false);
     uint32_t start = 0;
-    bool copy = false, found_idr = false;
+    bool copy = false, found_idr = false, saved_sps = false, saved_pps = false;
     for (uint32_t i = 2; i + 1 < length; ++i) {
       if (first[i] != 1 || first[i - 1] || first[i - 2]) continue;
       const uint32_t at = i >= 3 && !first[i - 3] ? i - 3 : i - 2;
-      if (copy) restart.insert(restart.end(), first + start, first + at);
+      if (first[i + 1] & 0x80) return H_BAD_STREAM;
+      if (copy) {
+        if (restart.size() - insert_at + (at - start) > room - H_HEADER - 4 - n) return H_NO_SPACE;
+        restart.insert(restart.end(), first + start, first + at);
+      }
       const auto type = first[i + 1] & 31;
       if (type == 1 || type == 5) { found_idr = type == 5; break; }
-      copy = type == 7 || type == 8;
-      if (type == 7) sps = true;
-      if (type == 8) pps = true;
+      copy = (type == 7 && !sps) || (type == 8 && !pps);
+      if (type == 7) saved_sps = true;
+      if (type == 8) saved_pps = true;
       start = at;
     }
-    if (!found_idr || !sps || !pps) return H_BAD_STREAM;
-    if (restart.size() > room - H_HEADER - 4 - n) return H_NO_SPACE;
-    restart.insert(restart.end(), data, data + n);
+    if (!found_idr || !saved_sps || !saved_pps) return H_BAD_STREAM;
+    restart.insert(restart.end(), data + insert_at, data + n);
     data = restart.data();
     n = uint32_t(restart.size());
   }
-  const bool key = idr && sps && pps;
-  const uint32_t used = key ? 0 : prior;
-  if (!slice || (!used && !key) || !width || !height || width > 2800 || height > 1408) return H_BAD_STREAM;
+  const uint32_t used = idr ? 0 : prior;
+  if (!slice || (!used && !idr) || !width || !height || width > 2800 || height > 1408) return H_BAD_STREAM;
   if (used > room - H_HEADER - n - 4) return H_NO_SPACE;
   const uint32_t pitch = (width + 255) & ~255u, rows = height + height / 2;
   if (!video_range(fb, pitch * rows) || overlaps(fb, pitch * rows, w, room) ||

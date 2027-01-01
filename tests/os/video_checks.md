@@ -246,3 +246,22 @@ passed 1169 checks including malformed history, repeated IDR without
 headers, dependent output, guest rollback and rejection after reopen.
 This is a decode and replay check. It does not certify wall-clock
 playback, audio sync, screen parity or an uninterrupted full opening.
+
+## IDRs with partial headers
+
+The old decoder kept the previous group when a later IDR supplied only
+SPS or only PPS. The synthetic fixture reproduced this on c618e31. The
+decoder now fills only the missing sets from the first saved packet and
+keeps a leading access unit delimiter in front of SPS and PPS.
+
+Run video_fixture.py as above. Each profile decodes 130 pairs of IDR and
+dependent pictures without a flush, restores the checkpoint, then repeats
+the sequence with 16 queued packets discarded via End and Begin. The IDRs
+cycle through neither set, SPS alone and PPS alone. Checks cover packet
+order and size, independent NV12 reference pixels, callback counts and
+the final guest memory hash. A separate case closes, reopens, decodes a
+fresh pair and rewinds across the restart.
+
+Baseline, Main and High each passed 82,513 checks on Windows. These
+synthetic results cover one active pair of parameter sets. Full title
+playback and renderer output require separate runs.

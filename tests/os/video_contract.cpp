@@ -62,6 +62,52 @@ void sample(const Bytes& bits, const Bytes& nv12, unsigned index) {
         check(row[64] == 0xcd && row[255] == 0xcd, "row padding overwritten");
     }
 }
+// Build a later IDR carrying just one parameter set. An access unit
+// delimiter must still be the first NAL in the rebuilt packet.
+Bytes partial_idr(const Bytes& opening, const Bytes& bare, uint8_t keep) {
+    Bytes out{0, 0, 0, 1, 9, 0xf0};
+    size_t start = opening.size();
+    for (size_t i = 2; i + 1 < opening.size(); ++i) {
+        if (opening[i] != 1 || opening[i - 1] || opening[i - 2]) continue;
+        const size_t at = i >= 3 && !opening[i - 3] ? i - 3 : i - 2;
+        if (start != opening.size()) {
+            out.insert(out.end(), opening.begin() + start, opening.begin() + at);
+            out.insert(out.end(), bare.begin(), bare.end());
+            return out;
+        }
+        if ((opening[i + 1] & 31) == keep) start = at;
+    }
+    check(false, "missing parameter set");
+    return {};
+}
+
+// Cross the old 256-packet limit with alternating dependent pictures.
+// Periodic flushes must drop queued input without losing the reference.
+void play_groups(bool skip, const std::array<Bytes, 3>& keys,
+                 const Bytes& b, const Bytes& x, const Bytes& y) {
+    // The checkpoint holds the first successfully rebuilt bare IDR.
+    const auto size = os::rd32(work + 0x100);
+    const auto* saved = ppc::span(work + 0x104, size, false);
+    const Bytes expected(saved, saved + size);
+    for (unsigned i = 0; i < 130; ++i) {
+        const auto& key = keys[i % keys.size()];
+        if (skip && i % 8 == 7) {
+            upload(b);
+            check(!invoke("H264DECSetBitstream", {work, input, uint32_t(b.size())}), "queue before skip");
+            check(!invoke("H264DECEnd", {work}) && !invoke("H264DECBegin", {work}), "skip queued packet");
+            check(invoke("H264DECExecute", {work, pixels}) == bad, "skipped packet survived flush");
+        }
+        sample(key, x, 2 * i + 3);
+        check(os::rd32(work + 40) == 4 + os::rd32(work + 0x100), "prior group retained across IDR");
+        const unsigned prefix = i % keys.size() == 0 ? 0 : 6;
+        check(os::rd32(work + 0x100) == prefix + size, "missing or duplicated parameter set");
+        const auto* packet = ppc::span(work + 0x104, prefix + size, false);
+        check(!std::memcmp(packet, key.data(), prefix), "misplaced access unit delimiter");
+        check(!std::memcmp(packet + prefix, expected.data(), size), "incorrect parameter set order");
+        sample(b, y, 2 * i + 4);
+    }
+}
+
 void zlib_rollback() {
     // One stored block containing "abc". The first output call can hold
     // just one byte. The next call uses the all-ones capacity sentinel.
@@ -196,5 +242,19 @@ int main(int argc, char** argv) {
     check(!invoke("H264DECSetBitstream", {work, input, uint32_t(b.size())}), "set dependent packet");
     check(invoke("H264DECExecute", {work, pixels}) == stream_error && os::rd32(vars + 0x28) == 3,
           "new stream inherited a reference or issued a callback");
+    sample(a, x, 3);
+    sample(b, y, 4);
+    // Restore the earlier checkpoint after closing and starting a fresh stream.
+    check(state::load(100), "rewind over skip and restart");
+    sample(b, y, 1);
+    sample(bare, x, 2);
+    check(state::hash_memory() == restarted, "restart leaked into restored stream");
+    const std::array<Bytes, 3> keys{bare, partial_idr(a, bare, 7), partial_idr(a, bare, 8)};
+    state::save(101);
+    play_groups(false, keys, b, x, y);
+    const auto final = state::hash_memory();
+    check(state::load(101), "rewind over multiple IDRs");
+    play_groups(true, keys, b, x, y);
+    check(state::hash_memory() == final, "long replay differs");
     std::printf("PASS %d checks. Split inflate, synthetic IDR and P, independent NV12, rollback and guest callbacks\n", checks);
 }
