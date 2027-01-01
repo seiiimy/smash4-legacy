@@ -234,6 +234,19 @@ and real-match status manually. A trace alone cannot establish either.
 
 ## Private crossplay receipts
 
+Before scheduling paired tests, check both 4Glory release numbers against
+one live public feed response. Substitute the versions reported by the
+native and Cemu-Poyo installations. No client is launched.
+
+```text
+python -B tests/release/check_partner.py --native VERSION --cemu-poyo VERSION
+```
+
+Exit 0 means both reported versions match the current release. Exit 1
+identifies a mismatch and exit 2 covers invalid inputs or an unavailable
+feed. Verify the actual executables, backend, access and session evidence
+separately. The release audit checks the feed again before approval.
+
 Add `crossplay.json` to the private candidate folder. Its exact bytes enter
 the evidence digest. `--measure` runs offline. Before checking decisions the
 normal audit reads [the public 4Glory release feed](https://4glory.gg/v1/releases)
