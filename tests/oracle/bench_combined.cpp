@@ -25,6 +25,8 @@ using namespace ppc;
 constexpr Fn programs[][2]={{control0,candidate0},{control1,candidate1},{control2,candidate2}};
 constexpr unsigned pages=13, page=1u<<PAGE_SHIFT, loops=1031, steps=7;
 constexpr unsigned input=3, coefficient=5*page+9, output=7*page-3;
+constexpr unsigned separate=5*page+64;
+static unsigned table=coefficient;
 static_assert(input+16*loops < coefficient && output+16*loops < (pages-1)*page);
 using Memory=std::array<uint8_t,pages*page>;
 struct Image {
@@ -61,7 +63,7 @@ void loop_poll(Context& c) {
         // A successful poll is a call boundary. Force generated code to
         // re-read quantizer values and a coefficient after the resume.
         if (change_type) c.gqr[0]=(polls&1) ? 0u : 0x00070007u;
-        active->ram[coefficient+2]^=0x04;
+        active->ram[table+2]^=0x04;
         g_dirty[coefficient>>PAGE_SHIFT]=1;
     }
     ++polls;
@@ -88,7 +90,7 @@ static Image seed(unsigned variant,unsigned ni,unsigned mode) {
         put(input+4*j,variant==1 ? special[j%12] : std::bit_cast<uint32_t>(f));
     }
     for (unsigned j=0;j<4;++j) {
-        put(coefficient+4*j,std::bit_cast<uint32_t>(float(j+1)/16.0f));
+        put(table+4*j,std::bit_cast<uint32_t>(float(j+1)/16.0f));
         put(output+4*j,std::bit_cast<uint32_t>(float(j+1)/8.0f));
     }
     return image;
@@ -100,7 +102,7 @@ static void seven(Image& work, Fn body, unsigned kind) {
         std::fill_n(g_dirty,pages,0);
         g_dirty[pages-1]=0x62;
         c.r[9]=input;
-        c.r[10]=coefficient;
+        c.r[10]=table;
         c.r[11]=output;
         c.r[12]=5*page-5;
         c.ctr=loops;
@@ -121,8 +123,9 @@ static void differential(bool strict) {
     unsigned cases=0;
     for (unsigned mode=0;mode<(strict ? 4u : 1u);++mode) {
         verify(std::fesetround(rounds[mode])==0,"rounding mode");
-        for (unsigned ni=0;ni<2;++ni) for (unsigned kind=0;kind<3;++kind) {
+        for (unsigned ni=0;ni<2;++ni) for (unsigned kind=0;kind<4;++kind) {
             for (unsigned variant=0;variant<3;++variant) {
+                table=kind==3 ? separate : coefficient;
                 const auto start=seed(variant,ni,mode);
                 for (unsigned arm=0;arm<2;++arm) {
                     auto work=start;
@@ -130,7 +133,7 @@ static void differential(bool strict) {
                     checking=arm!=0;
                     change_type=variant==2;
                     points=polls=0;
-                    seven(work,programs[kind][arm],kind);
+                    seven(work,programs[std::min(kind,2u)][arm],kind);
                     active=nullptr;
                     verify(points==15 && polls==8 && work.cpu.r[31]==136,"poll and step count");
                     verify(work.cpu.backedges==uint32_t(0xfffffffdu+steps*(loops-1)),"edge count");
@@ -146,7 +149,8 @@ static void differential(bool strict) {
 static void benchmark(unsigned kind) {
     using Clock=std::chrono::steady_clock;
     constexpr unsigned batches=16;
-    constexpr const char* names[]={"stream","feedback","broadcast"};
+    constexpr const char* names[]={"stream","feedback","overlap","broadcast"};
+    table=kind==3 ? separate : coefficient;
     const auto start=seed(0,0,0);
     std::array<double,9> a{},b{},ratios{};
     Image ref{};
@@ -158,7 +162,7 @@ static void benchmark(unsigned kind) {
             polls=0;
             std::atomic_signal_fence(std::memory_order_seq_cst);
             const auto begin=Clock::now();
-            for (unsigned n=0;n<batches;++n) seven(work,programs[kind][arm],kind);
+            for (unsigned n=0;n<batches;++n) seven(work,programs[std::min(kind,2u)][arm],kind);
             const auto end=Clock::now();
             std::atomic_signal_fence(std::memory_order_seq_cst);
             times[arm]+=std::chrono::duration<double,std::nano>(end-begin).count();
@@ -185,5 +189,5 @@ int main(int argc,char** argv) {
     const bool strict=!std::strcmp(argv[1],"--strict");
     if (!strict && std::strcmp(argv[1],"--bench")) return 2;
     differential(strict);
-    if (!strict) for (unsigned kind=0;kind<3;++kind) benchmark(kind);
+    if (!strict) for (unsigned kind=0;kind<4;++kind) benchmark(kind);
 }

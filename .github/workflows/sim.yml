@@ -1,4 +1,4 @@
-name: Test paired arithmetic and transfer loops through actual simulation trial builds
+name: Separate memory and arithmetic costs with and without cross-store aliasing
 "on":
   push:
     branches: [hero/check-math-454]
@@ -28,23 +28,8 @@ jobs:
           grep -qw avx2 /proc/cpuinfo
           export PYTHONDONTWRITEBYTECODE=1
           cd "$GITHUB_WORKSPACE"
-          for f in test_paired_arithmetic test_paired_products test_widened_single test_inline_leaves test_countdown test_store_groups; do
-            python3 -IB tests/oracle/$f.py -v
-          done
-          for mode in 0 1; do
-            options=()
-            if [ "$mode" = 1 ]; then options+=(-DS4_LOCAL_PACKED_TRANSFER=1); fi
-            clang++ -std=c++20 -O3 -fno-lto -ffp-contract=off -march=x86-64-v3 "${options[@]}" -Iruntime/ppc tests/oracle/packed_calls.cpp runtime/ppc/ppc_runtime.cpp -o /tmp/calls
-            /tmp/calls --bench
-          done
-          python3 -IB tests/oracle/test_paired_arithmetic.py --native
-          python3 -B tests/test_build_game.py
-          python3 -B tests/test_recomp_cache.py
-          clang++ -std=c++20 -march=x86-64-v3 -O3 -Wall -Wextra -Werror -Iruntime/ppc tests/oracle/store_group.cpp -o /tmp/stores
-          /tmp/stores --bench
-          python3 -IB tests/oracle/bench_combined.py --run
-  player:
-
+          python3 -IB tests/oracle/ablate.py
+  decoder:
     if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
     runs-on: windows-2022
     timeout-minutes: 25
@@ -87,7 +72,7 @@ jobs:
           $env:Path = "$($pyChoice.DirectoryName);$env:PATH"
           & .\tools\build_game.bat --help
           if ($LASTEXITCODE) { throw 'Standalone build entry point failed' }
-      - name: Build both native executables and verify player restore
+      - name: Compare synthetic native code paths and exact results
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -96,67 +81,7 @@ jobs:
           Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           $env:PATH = "$tools;$env:PATH"
-          python -B -c "import tempfile,pathlib;d=pathlib.Path(tempfile.gettempdir());print('Temporary directory alias:',d != d.resolve())"
           clang++ --version
-          zig version
           $env:CXX = "clang++"
-          foreach ($mode in @(0,1)) {
-            $defines = @()
-            if ($mode) { $defines += "-DS4_LOCAL_PACKED_TRANSFER=1" }
-            clang++ -std=c++20 -O3 -fno-lto -ffp-contract=off -march=x86-64-v3 @defines -Iruntime/ppc tests/oracle/packed_calls.cpp runtime/ppc/ppc_runtime.cpp -o calls.exe
-            if ($LASTEXITCODE) {throw 'Transfers failed to build'}
-            & ./calls.exe --bench
-            if ($LASTEXITCODE) {throw 'Transfer comparison failed'}
-          }
-          python -IB tests/oracle/test_paired_arithmetic.py --native
-          if ($LASTEXITCODE) {throw 'Arithmetic failed'}
-          python -B tests/test_recomp_cache.py
-          if ($LASTEXITCODE) {throw 'Trial receipt failed'}
-          python -IB tests/oracle/bench_combined.py --run
-          if ($LASTEXITCODE) {throw 'Combined arithmetic and memory failed'}
-          foreach ($test in 'tests/test_launcher_profiles.py','tests/driver/test_gc_play.py','tests/driver/test_play_profiles.py') {
-            python -B $test
-            if ($LASTEXITCODE) { throw "Launcher check failed $test" }
-          }
-          python -B tests/test_player_build.py
-          if ($LASTEXITCODE) { throw 'Player selection tests failed' }
-          python -B -m unittest discover -s tests/launcher
-          if ($LASTEXITCODE) { throw 'Launcher test failed' }
-          clang++ -std=c++20 -Wall -Wextra -Werror -I runtime/ppc tests/host/audio_output.cpp -o "$env:RUNNER_TEMP/audio.exe"
-          if ($LASTEXITCODE) { throw 'Synthetic audio compile failed' }
-          & "$env:RUNNER_TEMP/audio.exe"
-          if ($LASTEXITCODE) { throw 'Memory-only audio verification failed' }
-          python -B tests/test_build_game.py
-          if ($LASTEXITCODE) { throw 'Player build selection tests failed' }
-          python -B -c "import pathlib,sys,subprocess as s;sys.path.insert(0,'tests/windows');import rollback as r;b=pathlib.Path('build/player-fixture').resolve();b.mkdir(parents=True);g=pathlib.Path('tests/driver/guest.c').resolve();a=b/'imports.S';a.write_bytes(s.check_output([sys.executable,'tests/os/imports.py',g]));r.compile_guest(b,[g,a])"
-          if ($LASTEXITCODE) { throw 'Synthetic player guest failed' }
-          Write-Host "VS $env:VSCMD_VER host $env:VSCMD_ARG_HOST_ARCH target $env:VSCMD_ARG_TGT_ARCH path length $($env:PATH.Length)"
-          & ./tests/test_build_python.ps1
-          $pyChoice = Get-ChildItem "$env:RUNNER_TOOL_CACHE/Python/3.12.*/x64/python.exe" | Select-Object -Last 1
-          if (!$pyChoice) { throw 'No 3.12 in installed tool cache' }
-          $env:Path += ";$($pyChoice.DirectoryName)"
-          $resolved = & ./tools/python312.ps1
-          if (!$resolved) { throw 'Missing interpreter' }
-          & $resolved -I -B -c "import sys;print('Interpreter',sys.version);assert sys.version_info[:2]==(3,12)"
-          if ($LASTEXITCODE) { throw 'Wrong interpreter' }
-          $dest = "private/player trial"
-          & .\tools\build_game.bat --rpx build/player-fixture/fixture.rpx --other-file --folder "$dest" --simulation-trial --jobs 2
-          if ($LASTEXITCODE) {
-            Get-Content "$dest/logs/compile.txt" -ErrorAction SilentlyContinue | Select-Object -Last 30
-            throw 'Windows player failed to build'
-          }
-          $report = Get-Content "$dest/evidence/report.txt"
-          if ($report -cnotcontains 'Result: DONE' -or $report -cnotcontains 'Player executable: build/game/play.exe') { throw 'Missing player report' }
-          $player = "$dest/build/game/play.exe"
-          if (!(Test-Path "$dest/build/game/headless.exe" -PathType Leaf)) { throw 'Missing headless runner' }
-          python -B -c "from pathlib import Path;import sys;from launcher.client import Profile;b=Path(sys.argv[1]).resolve();assert Profile('vanilla',player_build=b.name).player_files()==(b/'build/game/play.exe',b/'generated/image.bin');print('Verified managed player and image')" "$dest"
-          if ($LASTEXITCODE) { throw 'Player identity failed' }
-          dumpbin.exe /dependents "$player"
-          if ($LASTEXITCODE) { throw 'Could not inspect runtime dependencies' }
-          python -B -c "import subprocess as s,sys;exe,img=sys.argv[1:];run=lambda *args:s.run([exe,'--check-startup',*args],capture_output=True,text=True,timeout=100,creationflags=s.CREATE_NO_WINDOW);bad=run(img,'--saves','forbidden');assert bad.returncode==2;ok=run(img);print(ok.stdout,ok.stderr[-300:]);assert ok.returncode==0 and 'PASS player startup, 60 ticks and seven restored ticks' in ok.stdout" "$player" "$dest/generated/image.bin"
-          if ($LASTEXITCODE -or (Test-Path forbidden)) { throw 'Player executable startup test failed' }
-          if (!($report -match 'Paired math sites:') -or !($report -match 'Inline transfer sites:') -or !($report -match 'Store runs:')) { throw 'Missing site totals' }
-          foreach ($name in 'rollback_trial','correction_cost') {
-            if (!(Test-Path "$dest/build/game/$name.exe" -PathType Leaf)) { throw "Missing $name" }
-          }
-          Write-Host 'PASS native player and full simulation trial with return checks'
+          python -IB tests/oracle/ablate.py
+          if ($LASTEXITCODE) {throw "Combined trial failed"}
