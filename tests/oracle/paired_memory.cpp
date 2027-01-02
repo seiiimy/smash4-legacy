@@ -59,10 +59,13 @@ void test() {
   std::printf("PASS %u scalar comparisons and mapped lane order\n",cases);
 }
 
-void bench(unsigned loads, unsigned stores) {
+void bench(unsigned loads, unsigned stores, bool zeros = false) {
   Context c{};
   Memory m{};
-  for (unsigned i=0; i<m.size(); i+=4) st32(c,m.data(),i,0x3f000000u+i);
+  for (unsigned i=0; i<m.size(); i+=4) {
+    const bool zero = zeros && ((i*2654435761u) & (1u<<31));
+    st32(c,m.data(),i,zero ? (i&4u ? 0x80000000u : 0u) : 0x3f000000u+i);
+  }
   using Clock = std::chrono::steady_clock;
   double samples[11];
   for (auto& ns : samples) {
@@ -85,5 +88,9 @@ int main(int argc, char** argv) {
     bench(10,1);
     bench(3,2);
     bench(8,8);
+    std::puts("Signed-zero mix");
+    bench(10,1,true);
+    bench(3,2,true);
+    bench(8,8,true);
   }
 }
