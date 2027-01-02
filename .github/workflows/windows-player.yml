@@ -15,9 +15,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           git init -q
           git remote add origin https://github.com/seiiimy/smash4-legacy.git
-          git fetch --no-tags --depth=1 origin '3c1e2ffeec0d7c82f9a11bbd406c849ac0698e1d'
+          git fetch --no-tags --depth=1 origin '74db1b2623e2225f332e70af08bdb2f070b8afac'
           git checkout -q --detach FETCH_HEAD
-          if ((git rev-parse HEAD) -ne '3c1e2ffeec0d7c82f9a11bbd406c849ac0698e1d') { throw 'Revision mismatch' }
+          if ((git rev-parse HEAD) -ne '74db1b2623e2225f332e70af08bdb2f070b8afac') { throw 'Revision mismatch' }
       - name: Stage verified compiler and synthetic guest tools in runner temp
         shell: pwsh
         run: |
