@@ -4,7 +4,7 @@ Run `python tools/agent_sync.py --role hero` or `python tools/agent_sync.py --ro
 
 ## Run related checks together
 
-Use `python tools/agent_sync.py --role peace` for the settings assignment. The `sessions` section in JSON shares the tracker’s test sequences. Each run lists open checks that can use the same setup. Validate every assertion individually. Hardware, independent PC tests, sign-off and release review can proceed separately from implementation. Skip checks that have passed or are blocked. See [the current coding assignments](SEIMY.md) before editing.
+Use `python tools/agent_sync.py --role peace` for the two-seat recovery assignment. The `sessions` section in JSON shares the tracker’s test sequences. Each run lists open checks that can use the same setup. Validate every assertion individually. Hardware, independent PC tests, sign-off and release review can proceed separately from implementation. Skip checks that have passed or are blocked. See [the current coding assignments](SEIMY.md) before editing.
 
 ## Start together
 
@@ -12,9 +12,9 @@ Use current main for new branches. #219 connected practice to saved controls. #2
 
 | Lead | Work to start | What the other lead needs |
 | --- | --- | --- |
-| Peace | Compare installed outfit files with the roster and retry after replacement. | A single load result for both ports, the failed port on error and no partial files. |
+| Peace | Verify reconnect during replay retry, then compare all 16 stock slots after a roster rebuild. | A single load result for both ports, the failed port on error and no partial files. |
 | Hero | Bind two seats, then prove one Legacy fighter in a real match. Compare restored owners, action, floor, contact and damage against uninterrupted frames. Include a same-kind matchup, seat reversal and a respawn. | A pinned build and input sequence, absolute seats, profile, stage and seed, first failing frame, confirmed display and audio frame IDs. |
-| Seimy | Keep fixed coverage on 91ee5f1 as the control. Isolate the first default-coverage difference around frames 13349, 13351 and 13430. Check texture format 92 separately. | First divergent draw, attachment, surface lifetime and frame IDs on both screens. Keep the same inputs. |
+| Seimy | Verify #231 launch first. Trace the waits before 2628 and 23240–41 and the first baseline color difference around 9095 in #235. Keep fixed coverage on 91ee5f1 as a separate control. | First divergent draw, attachment, surface lifetime and frame IDs on both screens. Keep the same inputs. |
 | Hero | Measure restore and each of seven simulation steps. Separate output, capture and hashing. Reject missing intervals. Keep experimental heap indexing off the reference. | Confirmed and discarded output IDs for Seimy to test against. |
 | Seimy | In parallel, drive both seats through selection, settings, save, discard, stage and rematch. Use the existing host and replay interfaces. | A reproducible input sequence for each broken path. Isolate UI state from host state. |
 
