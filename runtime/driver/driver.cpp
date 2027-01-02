@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "driver.h"
-#include "landing_reader.h"
+#include "motion_reader.h"
 #include "landing_routes.h"
 #ifdef S4_NEUTRAL_LANDING
 #include "manual_landing.h"
@@ -15,7 +15,7 @@
 namespace driver {
 static bool started;
 static uint64_t number, drawn, heard;
-static bool pilot_allowed, movement_timing;
+static bool full_title, pilot_allowed, movement_timing;
 static std::optional<landing::Windows> jump_windows;
 // Fixed before frame zero. Only the windows can change during a session.
 static landing::JumpButtons jump_buttons=landing::default_buttons;
@@ -111,7 +111,7 @@ static uint64_t end_of(uint64_t frame) { return (frame + 1) * sched::TICKS_PER_S
 bool start(const char* image, const os::Options& options) {
   started = false; number = 0; drawn = heard = 0;
   captures.clear();
-  pilot_allowed = movement_timing = false;
+  full_title = pilot_allowed = movement_timing = false;
 #ifdef S4_NEUTRAL_LANDING
   neutral::current = {};
   neutral::sampling = false;
@@ -126,8 +126,8 @@ bool start(const char* image, const os::Options& options) {
   state::keep(MOST_CAPTURES);
   for (int i = 0; i < os::MAX_PADS; ++i) os::set_pad(i, {});
   os::set_pad(PLAYERS, {os::PadKind::GamePad});           // the console always has its GamePad. This one lies on the table
-  pilot_allowed = options.legacy_profile && options.game && *options.game &&
-                  !options.probe_update_only && !options.partial_archives;
+  full_title = options.game && *options.game && !options.probe_update_only && !options.partial_archives;
+  pilot_allowed = options.legacy_profile && full_title;
   movement_timing = pilot_allowed && options.legacy_jump_startup && options.legacy_dash;
   return started = true;
 }
@@ -161,12 +161,17 @@ bool landing::adjust(unsigned seat, unsigned ticks) {
   return true;
 }
 
+static std::optional<uint32_t> fighter_word(uint32_t address) {
+  const auto* p = ppc::span(address,4,false);
+  if (!p) return {};
+  return (uint32_t(p[0])<<24) | (uint32_t(p[1])<<16) | (uint32_t(p[2])<<8) | p[3];
+}
 static std::optional<landing::ActiveActors> read_actors(std::array<uint32_t,PLAYERS>* clocks) {
-  return landing::observe_active([](uint32_t address) -> std::optional<uint32_t> {
-    const auto* p = ppc::span(address,4,false);
-    if (!p) return {};
-    return (uint32_t(p[0])<<24) | (uint32_t(p[1])<<16) | (uint32_t(p[2])<<8) | p[3];
-  },ppc::RAM_SIZE,clocks);
+  return landing::observe_active(fighter_word,ppc::RAM_SIZE,clocks);
+}
+std::optional<motion::Pair> motion::offline_snapshot() {
+  if (!started || !full_title || sched::on_thread() || os::finished(nullptr)) return {};
+  return motion::observe(fighter_word,ppc::RAM_SIZE,number);
 }
 std::optional<landing::ActiveActors> landing::offline_actors() {
   if (!started || !pilot_allowed) return {};
