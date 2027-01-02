@@ -185,11 +185,27 @@ boundaries. It measures seven passes of a small guest loop without
 restoring a game. Use `python -IB tests/oracle/test_scalar_mac.py --native`
 and `--bench` separately for scalar correctness and timings.
 
-On each PC use the same independently reviewed two-player input and
-file set for both builds. Run `tests/rollback/full_route.py` with
-`--game`, `--image`, `--bin-dir`, `--script`, `--review` and a fresh
-`--out` per run. Review the plan before adding `--run`. For a short
-comparison use `--diagnostic`. Run separately in control, trial, trial,
-control order. Match every frame and all correction endpoints before
-comparing times. Retain all outliers. A startup check, synthetic timing
-or short diagnostic cannot establish full-match acceptance.
+Use the same independently reviewed two-player input and file set on
+each PC. Plan all four runs in order from the repository root.
+
+```powershell
+py -3.12 tests/rollback/run_pair.py --game "$game" --control private/control --trial private/simulation-trial --script "$script" --review "$review" --out private/new-pair
+```
+
+Use repo-relative paths under `private/` for the two builds, script,
+review and fresh output folder. The plan uses the checks in
+`tests/rollback/full_route.py`. Review it before adding `--run` on an
+idle machine. `--diagnostic` allows a shorter reviewed route.
+
+Each arm runs separately in A1, B1, B2, A2 order. The next arm starts
+only after the current pair of straight traces, trial receipt and
+correction sweep have passed validation against the available controls.
+A mismatch withholds all timing results. Keep the complete output private.
+
+To recheck existing results in their original order, use
+`python -B tests/rollback/compare_routes.py private/new-pair/A1 private/new-pair/B1 private/new-pair/B2 private/new-pair/A2`.
+Raw sweep samples include every outlier. Continuous trials retain only
+verifier counts and timing summaries, so compare those per run. The reader
+cannot independently prove chronology, binary provenance or trial hashes
+that were never written. No synthetic or diagnostic timing grants release
+credit.
