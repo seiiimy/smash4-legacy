@@ -1,7 +1,7 @@
 {
   "version": 1,
   "course": "8dae588bc320fcc62351796feb5b13d09cf0126c069cd2bbd5685100b2bd3c48",
-  "updated": "2027-01-02T02:20:03.852Z",
+  "updated": "2027-01-02T03:24:06.799Z",
   "seimyOriginalPercent": 44,
   "results": {
     "update-check": {
@@ -2559,11 +2559,11 @@
     },
     "refresh-latency": {
       "state": "active",
-      "at": "2026-12-30T10:00:25.702Z",
-      "note": "The new off/on comparison checked synthetic switch and photon edges on a fixed setup. It detected a 2,100 microsecond regression and rejected mixed hardware, actions, revisions and incomplete pairs. Physical measurements remain open.",
-      "proof": "tests/devices/test_latency.py",
-      "revision": "b89e6824f0a336d3bc2345df2f8d99a5c51eeb0a",
-      "milestone": "fixture"
+      "at": "2027-01-02T03:24:06.799Z",
+      "note": "#251 · Windows and Linux each passed six controls, 18 paired synthetic guest replays at simulated 120, 144 and 240 Hz, and 25 negative cases. Opposite-seat input interrupted a moving sequence. The command changed on the intended tick. Live interpolation and physical response remain open.",
+      "proof": "tests/rollback/refresh_response.cpp",
+      "revision": "0661b3074935a972f30d1bbedb61a82084405a87",
+      "milestone": "integration"
     },
     "legal-stages": {
       "state": "active",
@@ -8387,6 +8387,38 @@
       "author": "Hero",
       "name": "Hero · Both saved tags supply landing timing",
       "note": "#246 · A separate Legacy player can read both control maps, buffers and manual or automatic landing settings at launch. Tests covered reversed seats, resetting the records, invalid data and Vanilla isolation. A real menu-to-match run is pending."
+    },
+    {
+      "id": "high-refresh",
+      "at": "2027-01-02T03:24:06.796Z",
+      "source": "a2b9660f7f9da886647c9a4dfc4ad6da8d0460ac",
+      "author": "Hero",
+      "name": "Hero · Compared scheduling with wait tracing on and off",
+      "note": "#248 · The diagnostic and stock synthetic frame logs matched, including the same-key wait and cancellation case. The forty held frames still require a trace on the real route."
+    },
+    {
+      "id": "video-playback",
+      "at": "2027-01-02T03:24:06.797Z",
+      "source": "3cd582fd576deae2b5186d41ce62cc89cac58c7b",
+      "author": "Hero",
+      "name": "Hero · Isolated the first decoder rejection",
+      "note": "#249 · Both Windows 1080p startup modes were checked separately from game playback. The checker reports the failed operation and code. Opening, menu and combat still need observation on the other PC."
+    },
+    {
+      "id": "vulkan-output",
+      "at": "2027-01-02T03:24:06.798Z",
+      "source": "e6e120dd5c0e2b45e4b6961baa646d84702e7514",
+      "author": "Hero",
+      "name": "Hero · Compared color writes on the two outputs",
+      "note": "#250 · The hosted software Vulkan test repeated both outputs and isolated a changed second draw to the GamePad. Real differing surfaces and frame times remain open."
+    },
+    {
+      "id": "refresh-latency",
+      "at": "2027-01-02T03:24:06.799Z",
+      "source": "0661b3074935a972f30d1bbedb61a82084405a87",
+      "author": "Hero",
+      "name": "Hero · Checked input during restored motion on both seats",
+      "note": "#251 · Windows and Linux each passed six controls, 18 paired synthetic guest replays at simulated 120, 144 and 240 Hz, and 25 negative cases. Opposite-seat input interrupted a moving sequence. The command changed on the intended tick. Live interpolation and physical response remain open."
     }
   ],
   "demoRevision": "cbe6b13c79693324e737cf54b4c4159622919ae7"
