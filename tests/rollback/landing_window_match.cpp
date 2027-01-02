@@ -33,16 +33,6 @@ W number(std::string_view token, W limit, int radix = 10) {
     return v;
 }
 
-float vertical(const Body& body) {
-    need(!body.gate, "kinetic gate");
-    float dy = 0;
-    for (U i = 0; i < 8; ++i)
-        if (body.mask & (1u << i))
-            dy += std::bit_cast<float>(body.slots[2 * i + 1]);
-    need(std::isfinite(dy), "vertical speed");
-    return dy;
-}
-
 Event tick(const Trial& trial, U k, U jumpSeat = PLAYERS) {
     need(k < length && frame() == base + k, "tick boundary");
     auto p = script.at(base + k);

@@ -3,7 +3,7 @@
 import struct
 import unittest
 
-from landing_window_compare import LENGTH, SIDES, compare
+from landing_window_compare import LENGTH, SIDES, compare, dy
 from landing_calibration import timings
 
 
@@ -76,6 +76,21 @@ class LandingWindows(unittest.TestCase):
     def setUpClass(cls):
         cls.stock, cls.audit = fixture(False)
         cls.auto, _ = fixture(True)
+
+    def test_kinetic_rounding(self):
+        b = [0]*30
+        b[13] = 0xc1
+        large = 1 << 24
+        b[29], b[27], b[15] = word(-large), word(large), word(1)
+        self.assertEqual(dy(b), 1)  # ascending binary32 would give zero
+        b[29], b[27], b[15] = word(large), word(1), word(-large)
+        self.assertEqual(dy(b), 0)  # double accumulation would give one
+        b[16] = 0x7fc00000  # disabled
+        self.assertEqual(dy(b), 0)
+        for bad in (0x7fc00000, 0x7f800000, 0x7f7fffff):
+            b[28] = b[26] = bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "nonfinite"):
+                dy(b)
 
     def test_all_sides(self):
         control, audit = fixture(False, SIDES)
