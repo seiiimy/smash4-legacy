@@ -17,6 +17,10 @@ import roster
 import upgrade_parts
 
 
+OLDER = "parts.txt is an older list. Run: python tools/presentation/upgrade_parts.py --manifest <folder>/roster.json"
+MIXED, DAMAGED = "parts.txt has old and new rows mixed", "parts.txt is damaged"
+
+
 class Upgrade(made.Folder):
     def setUp(self):
         super().setUp()
@@ -52,6 +56,60 @@ class Upgrade(made.Folder):
         self.assertEqual(self.parts.read_bytes(), before)
         self.assertEqual((self.parts.stat().st_ino, self.parts.stat().st_mtime_ns), (stat.st_ino, stat.st_mtime_ns))
         self.assertEqual({p.name for p in self.root.iterdir()}, {"review", "legacy", "outfits.txt", "parts.txt", "teams.txt", "roster.json"})
+
+    def told(self):
+        """What the catalog says about parts.txt. Nothing of it can be used, whichever it is."""
+        say = self.menus()
+        self.assertEqual((say("open AAA BBB"), say("start")), ("closed", "no game"))
+        return say("read").removeprefix("found [").removesuffix("]")
+
+    def test_older_list_message(self):
+        # Whole, in any order, with Windows line ends, or with one slot less. That is what the command takes.
+        for rows, end in ((self.rows, "\n"), (self.rows[::-1], "\n"), (self.rows, "\r\n"), ([r for r in self.rows if r[1] == "c01"], "\n")):
+            self.write(rows, end)
+            self.assertEqual(self.told(), OLDER)
+            self.assertNotIn(str(self.root), self.told())
+            self.assertEqual(self.upgrade()[0], 0)
+        # Also with a wrong file. The message is about the list, and the upgrade is what looks at the files: until it has, nothing opens.
+        self.write(self.rows)
+        self.swap("stock")
+        self.assertEqual(self.told(), OLDER)
+        self.refused(("changed", "Fx/c00/stock"), ("changed", "Fx/c01/stock"))
+        self.assertEqual(self.told(), OLDER)
+        self.swap("stock")
+        self.assertEqual(self.upgrade()[0], 0)
+        self.start()
+
+    def test_mixed_list_message(self):
+        new = self.new.decode().splitlines()[1:]
+        for at in range(len(self.rows)):
+            one = ["\t".join(row) for row in self.rows]
+            one[at] = new[at]
+            other = new.copy()
+            other[at] = "\t".join(self.rows[at])
+            for lines in (one, other):
+                self.parts.write_text("\n".join(["s4-parts-1", *lines]) + "\n", "utf-8")
+                self.assertEqual(self.told(), MIXED)
+                self.refused(code=2)
+
+    def test_damaged_list_message(self):
+        stock = ["Fx", "c01", "stock", "Fx/c01"]
+        rest = [row for row in self.rows if row != stock]
+        for rows in (self.rows + [self.rows[0]], rest, rest + [stock[:3] + ["Fx/c00"]], rest + [["Fx", "c01", "body", "Fx/c01"]],
+                     rest + [["..", "c01", "stock", "../c01"]], self.rows + [["Fx", "c02", "model"]], self.rows + [[*stock, made.digest(b""), "more"]]):
+            with self.subTest(rows[-1]):
+                self.write(rows)
+                self.assertEqual(self.told(), DAMAGED)
+                self.assertNotEqual(self.upgrade()[0], 0)
+        for data in (b"", b"s4-parts-1", b"s4-parts-1\n", b"s4-parts-2\n" + self.old.split(b"\n", 1)[1], self.old[:-1], self.old[:-3], self.old + b"\n",
+                     self.new[:-3], self.new.replace(self.new[-10:-1], b"Z" * 9)):
+            with self.subTest(data[-20:]):
+                self.parts.write_bytes(data)
+                self.assertEqual(self.told(), DAMAGED)
+                self.assertEqual(self.upgrade()[0] if data != self.new.replace(self.new[-10:-1], b"Z" * 9) else 2, 2)
+        self.parts.unlink()
+        self.parts.mkdir()
+        self.assertEqual(self.told(), DAMAGED)
 
     def test_upgrade_and_second_run(self):
         say = self.menus()

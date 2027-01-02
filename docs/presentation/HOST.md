@@ -109,7 +109,13 @@ from the manifest. Run the full roster check separately to find omitted slots be
 - **Team colors** are only for teams without glow. A slot without a row, or with more than one, is not offered for any color.
   It can still be worn otherwise. No team color is known yet: nobody has recorded which slots stand for which team.
 - **A damaged `parts.txt`** opens nothing, as it cannot vouch for any slot. A damaged `teams.txt` gives no colors.
-- **`findings()`** says what was passed over, by fighter and slot only.
+- **`findings()`** says what was passed over, by fighter and slot only. If `parts.txt` opens nothing, it says which it is:
+
+  | Finding | What to do |
+  |---|---|
+  | `parts.txt is an older list. Run: python tools/presentation/upgrade_parts.py ...` | That. The list is whole, with four columns. It stays unusable until the upgrade has checked every file |
+  | `parts.txt has old and new rows mixed` | `recolor.py --all` again. An upgrade never leaves it like that |
+  | `parts.txt is damaged` | `recolor.py --all` again. Also for an old list that lacks a part, has one twice, or has one of another slot |
 
 Positions are in the units of `mod/menus/layers/layout.json`. The grid is the one of the v9 design, with 58 fighters instead of 56.
 

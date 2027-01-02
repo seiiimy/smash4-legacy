@@ -577,7 +577,8 @@ void part_records() {
         CHECK(put(f.path / "parts.txt", "s4-parts-1", rows) && !Run(f).opened);
         FileCatalog catalog(f.list, f.profile);
         CHECK(catalog.fighters().empty() && catalog.installed().empty() && !catalog.resolve("Fx/c01/stock"));
-        CHECK(catalog.findings() == std::vector<std::string>{"parts.txt is damaged"});
+        const bool mixed = files::split(bad, '\t').size() == 4;     // an older row among the new ones
+        CHECK(catalog.findings() == std::vector<std::string>{mixed ? "parts.txt has old and new rows mixed" : "parts.txt is damaged"});
     }
     Folder f;
     CHECK(files::write(f.list, files::read(f.list) + "Fx\tFox\tc04\n"));

@@ -187,6 +187,29 @@ class FileCatalog final : public Catalog {
         problems = {what};
         return {};
     }
+    // What to say about a parts.txt that cannot be used. Nothing opens with any of them. Only a list that is whole in the older
+    // format, with four columns, can be upgraded: it says every part of each of its slots once, and nothing of another slot.
+    static const char* unusable(const files::fs::path& path) {
+        const auto text = files::read(path);
+        std::istringstream in(text);
+        std::string line;
+        if (!text.ends_with('\n') || !files::next_row(in, line) || line != "s4-parts-1") return "parts.txt is damaged";
+        std::map<Slot, std::set<std::string>> kinds;
+        size_t older = 0, rows = 0;
+        bool whole = true;
+        for (; files::next_row(in, line); ++rows) {
+            const auto row = files::split(line, '\t');
+            if (row.size() != 4 && row.size() != 5) return "parts.txt is damaged";
+            older += row.size() == 4;
+            whole = whole && files::component(row[0]) && files::component(row[1]) && row[3] == row[0] + "/" + row[1] &&
+                    (row[2] == "model" || row[2] == "select" || row[2] == "stock" || row[2] == "results") &&
+                    kinds[{row[0], row[1]}].insert(row[2]).second;
+        }
+        for (const auto& slot : kinds) whole = whole && slot.second.size() == PARTS;
+        if (older && older != rows) return "parts.txt has old and new rows mixed";
+        if (!older || !whole) return "parts.txt is damaged";
+        return "parts.txt is an older list. Run: python tools/presentation/upgrade_parts.py --manifest <folder>/roster.json";
+    }
     // "Fx<tab>c03<tab>red". A slot that is there twice has no color, and a damaged file gives none to anybody.
     std::map<Slot, Team> teams(const files::fs::path& path) {
         std::map<Slot, Team> colors;
@@ -267,7 +290,7 @@ public:
         std::map<Slot, std::array<std::vector<Slot>, PARTS>> made;      // for which slot, as its record says
         const auto records = files::rows(parent / "parts.txt", "s4-parts-1", 5);
         const bool known = files::fs::symlink_status(parent / "parts.txt", ec).type() != files::fs::file_type::not_found;
-        if (!records) return damaged("parts.txt is damaged");
+        if (!records || (known && records->empty())) return damaged(unusable(parent / "parts.txt"));
         for (const auto& row : *records) {              // "Fx<tab>c03<tab>model<tab>Fx/c03<tab>its SHA-256"
             static constexpr const char* kinds[] = {"model", "select", "stock", "results"};
             const auto kind = std::find(std::begin(kinds), std::end(kinds), row[2]);
