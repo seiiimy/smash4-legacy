@@ -83,6 +83,7 @@ def main():
     (OUT / "input.txt").write_text(SCRIPT, "ascii")
     program = OUT / "out" / ("headless.exe" if sys.platform == "win32" else "headless")
     run(program.with_name("input_path" + program.suffix), OUT / "gen/image.bin")
+    run(program.with_name("refresh_response" + program.suffix), OUT / "gen/image.bin")
     check_restore_intervals(program)
     logs = [OUT / "run1.txt", OUT / "run2.txt"]
     for log in logs:
