@@ -34,7 +34,8 @@ CODES = roster.FILES  # Veterans keep the codes of tools/melee_stats.py
 SOURCES = {"game": {"kind": "dump", "by": "Nintendo", "record": "The player's own copy. Never distributed"},
            "recolors": {"kind": "dump", "by": "tools/presentation/recolors.json", "record": "Made from the player's own copy. Never distributed"}}
 RECIPES = Path(__file__).with_name("recolors.json")
-FIRST = 8               # the new outfits are c08 and c09, as Little Mac's own ninth and tenth
+FIRST = 8               # the new outfits are c08 and c09
+EXTRA_STOCK = {"littlemac": 16}   # the stock table already has c00 through c15
 PART = re.compile(r"fighter/(\w+)/model/(\w+)/c(\d\d)/")
 PORTRAITS = [kind for kind in outfits.PICTURES if kind != "stock_90"]
 MIIS = {"miifighter": [15, 60], "miigunner": [36, 60], "miiswordsman": [15, 60]}     # with the hues of skin and gold
@@ -269,7 +270,17 @@ def make(game, update, name, two, out, sheet, everything):
         record[folder.name]["portrait"]["art"] = "unchanged" if source == "game" else "recolored"
 
     if everything and out:
-        for slot in range(outfits.LEAST if name in MIIS or not two else FIRST):
+        count = EXTRA_STOCK.get(name, outfits.LEAST if name in MIIS or not two else FIRST)
+        if name in EXTRA_STOCK:
+            need(not two, name, "cannot overwrite stock outfits")
+            required = set(range(count))
+            for kind in outfits.PICTURES:
+                need(required <= fighter.pictures.get(kind, {}).keys(), name, "incomplete stock pictures")
+            for slot in range(count):
+                body = f"fighter/{name}/model/body/c{slot:02}/"
+                need(all(body + file in fighter.dump.files for file in ("model.nud", "model.nut")),
+                     name, "incomplete stock model")
+        for slot in range(count):
             new = name in MIIS and slot
             save(slot, *(fighter.mii if name in MIIS else fighter.own)(slot), "recolors" if new else "game")
     for slot, recipe in enumerate(two, FIRST):
@@ -330,6 +341,9 @@ def main(argv=None):
             jobs = {f: pool.submit(make, args.game, args.update, f, two, args.out, args.sheet, args.all) for f, two in todo.items()}
             records = {f: job.result() for f, job in jobs.items()}
         if args.all:
+            for name, record in records.items():
+                count = EXTRA_STOCK.get(name, outfits.LEAST)
+                need(set(record) == {f"c{i:02}" for i in range(count)}, name, "incomplete outfits")
             manifest = {"schema": "s4-roster-1", "sources": SOURCES, "fighters": {
                 CODES.get(outfits.NAMES[f], f): {"name": outfits.NAMES[f], "outfits": record} for f, record in records.items()}}
             order = roster.planned()
@@ -338,7 +352,6 @@ def main(argv=None):
                  "--all", "incomplete roster")
             listed = {}
             for code, row in sorted(fighters.items(), key=lambda item: order.index(item[1]["name"])):
-                need(set(row["outfits"]) == {f"c{i:02}" for i in range(outfits.LEAST)}, code, "incomplete outfits")
                 listed[code] = {**row, "outfits": dict(sorted(row["outfits"].items()))}
             # What each file was made for is its own record, not where it is.
             slots, parts = roster.lists(listed)

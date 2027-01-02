@@ -335,13 +335,13 @@ class OutputTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def generate(self, out, *extra, slots=10):
+    def generate(self, out, *extra, slots=10, mac=16):
         args = ["--game", "unused", "--update", "unused", "--all", "--out", str(out), *extra]
         with mock.patch.object(recolor, "ProcessPoolExecutor") as pool, \
                 contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             submit = pool.return_value.__enter__.return_value.submit
             submit.side_effect = lambda _, game, update, name, *rest: mock.Mock(**{"result.return_value": {
-                f"c{i:02}": {part: {"for": f"{name}-c{i:02}-{part}", "sha256": f"{part}{i}"} for part in ("costume", "portrait", "stock")} for i in reversed(range(slots))}})
+                f"c{i:02}": {part: {"for": f"{name}-c{i:02}-{part}", "sha256": f"{part}{i}"} for part in ("costume", "portrait", "stock")} for i in reversed(range(mac if name == "littlemac" else slots))}})
             return recolor.main(args), submit.call_count
 
     def test_full_roster_only(self):
@@ -351,6 +351,8 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(self.generate(self.root / "review"), (2, 0))
         self.assertEqual(self.generate(self.out, "--fighter", "fox"), (2, 0))
         self.assertEqual(self.generate(self.out, slots=9), (2, 58))
+        for count in (10, 15, 17):
+            self.assertEqual(self.generate(self.out, mac=count), (2, 58))
         self.assertEqual(existing.read_bytes(), b"previous")
         self.assertFalse((self.root / "roster.json").exists())
         self.assertFalse((self.private / "outfits.txt").exists())
@@ -358,14 +360,49 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(self.generate(self.out), (0, 58))
         manifest = json.loads(existing.read_bytes())
         codes = {row["name"]: code for code, row in manifest["fighters"].items()}
-        lines = [f"{codes[name]}\t{name}\tc{i:02}\n" for name in recolor.roster.planned() for i in range(10)]
+        lines = [f"{codes[name]}\t{name}\tc{i:02}\n" for name in recolor.roster.planned() for i in range(16 if name == "Little Mac" else 10)]
+        self.assertEqual(len(lines), 586)
         self.assertEqual((self.private / "outfits.txt").read_bytes(),
                          ("s4-outfits-1\n" + "".join(lines)).encode("utf-8"))
         # Each part says what its own record does, in the order of the outfits. Both portraits are one bundle.
         names = {name: fighter for fighter, name in recolor.outfits.NAMES.items()}
-        parts = [f"{codes[name]}\tc{i:02}\t{kind}\t{names[name]}-c{i:02}-{part}\t{part}{i}\n" for name in recolor.roster.planned() for i in range(10)
+        parts = [f"{codes[name]}\tc{i:02}\t{kind}\t{names[name]}-c{i:02}-{part}\t{part}{i}\n" for name in recolor.roster.planned()
+                 for i in range(16 if name == "Little Mac" else 10)
                  for kind, part in (("model", "costume"), ("select", "portrait"), ("stock", "stock"), ("results", "portrait"))]
         self.assertEqual((self.private / "parts.txt").read_bytes(), ("s4-parts-1\n" + "".join(parts)).encode("utf-8"))
+
+    def test_all_keeps_little_mac_stock(self):
+        files = {}
+        for slot in range(16):
+            for part in ("model.nud", "model.nut"):
+                files[f"fighter/littlemac/model/body/c{slot:02}/{part}"] = f"{part} {slot}".encode()
+            for kind in outfits.PICTURES:
+                files[f"ui/replace/chr/{kind}/{kind}_LittleMac_{slot + 1:02}.nut"] = f"{kind} {slot}".encode()
+        fake = mock.Mock(files=files, read=files.__getitem__)
+        with mock.patch.object(recolor, "Dump", return_value=fake):
+            def run():
+                return recolor.make(None, None, "littlemac", [], self.out, None, True)
+
+            for missing in ("fighter/littlemac/model/body/c15/model.nud",
+                            "ui/replace/chr/stock_90/stock_90_LittleMac_16.nut"):
+                saved = files.pop(missing)
+                with self.assertRaises(dump.Invalid):
+                    run()
+                self.assertFalse(self.out.exists())
+                files[missing] = saved
+            rows = run()
+        self.assertEqual(list(rows), [f"c{i:02}" for i in range(16)])
+        for i, (slot, record) in enumerate(rows.items()):
+            folder = self.out / "fighters" / "littlemac" / slot
+            self.assertEqual((folder / "stock.nut").read_bytes(), f"stock_90 {i}".encode())
+            with zipfile.ZipFile(folder / "costume.zip") as costume:
+                self.assertEqual(costume.read("c/model.nut"), f"model.nut {i}".encode())
+            with zipfile.ZipFile(folder / "portrait.zip") as portrait:
+                for kind in recolor.PORTRAITS:
+                    self.assertEqual(portrait.read(kind + ".nut"), f"{kind} {i}".encode())
+            self.assertEqual(record["portrait"]["art"], "unchanged")
+            for part in record.values():
+                self.assertEqual((part["for"], part["source"]), ("littlemac/" + slot, "game"))
 
     def test_linked_manifest_and_nested_file(self):
         target = self.root / "other"
