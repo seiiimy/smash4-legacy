@@ -1,0 +1,36 @@
+name: Compare single rounding and arithmetic chains
+"on":
+  push:
+    branches: [hero/check-arithmetic-404]
+permissions: {}
+jobs:
+  cpu:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang++, g++]
+    steps:
+      - name: Test isolated public source with synthetic inputs
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          grep -m1 'model name' /proc/cpuinfo
+          grep -qw avx2 /proc/cpuinfo
+          export PYTHONDONTWRITEBYTECODE=1
+          cd "$GITHUB_WORKSPACE"
+          python3 -B -c "import sys;sys.path.insert(0,'recomp');from emit import WIDE_MAC;open('tests/oracle/helper.inc','w').write(WIDE_MAC)"
+          opts=(-std=c++20 -O3 -march=x86-64-v3 -ffp-contract=off -fno-strict-aliasing -Iruntime/ppc tests/oracle/round_cost.cpp)
+          "$CXX" "${opts[@]}" -frounding-math -o "$RUNNER_TEMP/exact"
+          "$RUNNER_TEMP/exact" check
+          "$CXX" "${opts[@]}" -o "$RUNNER_TEMP/cost"
+          "$RUNNER_TEMP/cost"
