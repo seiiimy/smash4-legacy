@@ -6,6 +6,7 @@
 Your own test can link the same objects: see docs/HANDOFF-HERO.md. Needs Clang, CMake, Ninja, LLD and Zig
 (or gcc-powerpc-linux-gnu instead of the last two). SPDX-License-Identifier: GPL-3.0-or-later
 """
+import os
 import pathlib
 import shutil
 import subprocess
@@ -35,12 +36,24 @@ def check_restore_intervals(program):
         path = pathlib.Path(directory)
         (path / "pads.txt").write_text(SCRIPT, "ascii")
         frames, start = 133, 61
-        def trace(name, *options, code=0):
+        def trace(name, *options, code=0, audio=False):
             result = subprocess.run([program, "--image", OUT / "gen/image.bin", "--script", "pads.txt",
                                      "--frames", str(frames), "--from", str(start), "--log", name, *options],
-                                    cwd=directory, stderr=subprocess.PIPE, text=True)
+                                    cwd=directory, stderr=subprocess.PIPE, text=True,
+                                    env=dict(os.environ, S4_AUDIO_TRACE="1" if audio else "0"))
             if result.returncode != code:
                 sys.exit(f"BAD: {options} ended with {result.returncode}: {result.stderr[-500:]}")
+            rows = [line.split() for line in result.stderr.splitlines() if line.startswith("AUDIO ")]
+            if len(rows) != (frames if audio else 0):
+                sys.exit("BAD: audio trace must count only forward ticks, including those before --from")
+            for tick, row in enumerate(rows):
+                if len(row) != 8 or row[1:3] != [str(tick), "tv"] or row[5] != "pad":
+                    sys.exit("BAD: missing or repeated audio tick")
+                for i in (3, 6):
+                    if not 0 <= int(row[i+1]) <= int(row[i]):
+                        sys.exit("BAD: inconsistent audio block counts")
+            if audio and not any(int(row[4]) for row in rows):
+                sys.exit("BAD: missing synthetic TV signal")
             if not code:
                 return (path / name).read_bytes().splitlines()
 
@@ -51,7 +64,7 @@ def check_restore_intervals(program):
         # log boundary and leave a tail. Also check a single and zero restores.
         for interval in (7, 8, 13, frames, 1000000):
             draw = ("--draw", "cpu", "--draw-from-to", "57-68", "--warm-up", "3") if interval == 8 else ()
-            actual = trace(f"every-{interval}.txt", "--check-restore", str(interval), *draw)
+            actual = trace(f"every-{interval}.txt", "--check-restore", str(interval), *draw, audio=interval == 8)
             footer = f"restores {frames // interval} different 0".encode("ascii")
             if actual != [*plain[:-1], footer, b"complete"]:
                 sys.exit(f"BAD: restore interval {interval} changed the trace or count")

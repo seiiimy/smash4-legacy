@@ -27,6 +27,8 @@
 // --new-test-saves: exclusively create a fresh test profile and store on successful completion.
 // --from: log only from that frame on, for example the start of a match. The frames before it still run.
 // --check-restore E: after every E frames go back 7 and play them again; they must end the same.
+// S4_AUDIO_TRACE=1 writes AUDIO tick tv blocks nonzero pad blocks nonzero to stderr.
+// Counts include ticks before --from and exclude replayed ticks. Disable during timing.
 // --draw coverage compares native and fixed Vulkan color targets at requested frames. Ignore its timings.
 // --draw: draw it too, on the graphics card or slowly on the CPU, and save the frames named by --pictures in pictures/.
 // Drawing never changes the game: the log is the same with and without it.
@@ -40,6 +42,7 @@
 #include "script.h"
 #include "../files/disk.h"
 #include "../os/video_trace.h"
+#include "../sound/output.h"
 #ifdef S4_TRACE_WAITS
 #include "../sched/wait_trace.h"
 #include "../os/os.h"
@@ -72,6 +75,21 @@
 #ifndef S4_BUILD
 #define S4_BUILD "unknown"
 #endif
+
+// Count mixer output without recording samples or including rollback replays.
+// Each block is sound::PAIRS stereo pairs. Nonzero data need not be movie audio.
+struct AudioBlocks {
+  unsigned total = 0, nonzero = 0;
+};
+static AudioBlocks audio_blocks[2];
+static void trace_audio(sound::Device device, const int16_t* samples) {
+  sound::driver_digest(device, samples);
+  auto& blocks = audio_blocks[device];
+  ++blocks.total;
+  for (int i = 0; i < sound::PAIRS * 2; ++i) {
+    if (samples[i]) { ++blocks.nonzero; break; }
+  }
+}
 
 static bool number(const char* text, uint64_t& v) {
   const char* end = text + std::strlen(text);
@@ -385,6 +403,8 @@ int main(int argc, char** argv) {
   uint64_t restores = 0, different = 0;
   driver::Hashes last{};
   using Clock = std::chrono::steady_clock;
+  const char* audio_flag = std::getenv("S4_AUDIO_TRACE");
+  const bool audio_trace = audio_flag && !std::strcmp(audio_flag, "1");
   const bool profile = std::getenv("S4_FRAME_PHASES") != nullptr;
   auto stamp = [&] { return profile ? Clock::now() : Clock::time_point{}; };
   while (driver::frame() < frames) {
@@ -402,7 +422,18 @@ int main(int argc, char** argv) {
     if (wait_windows) sched::wait_trace::select(f, watch);
     const auto before = watch ? os::display_counts() : os::DisplayCounts{};
 #endif
+    if (audio_trace) {
+      audio_blocks[sound::TV] = audio_blocks[sound::GAMEPAD] = {};
+      sound::sink = trace_audio;
+    }
     const driver::Step s = driver::step(*pads);
+    if (audio_trace) {
+      sound::sink = sound::driver_digest;
+      const auto tv = audio_blocks[sound::TV], pad = audio_blocks[sound::GAMEPAD];
+      if (s == driver::Step::Done)
+        std::fprintf(stderr, "AUDIO %llu tv %u %u pad %u %u\n",
+                     (unsigned long long)f, tv.total, tv.nonzero, pad.total, pad.nonzero);
+    }
 #ifdef S4_TRACE_WAITS
     if (watch && s == driver::Step::Done) {
       ++sched::wait_trace::rows;

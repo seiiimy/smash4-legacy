@@ -275,3 +275,25 @@ fresh pair and rewinds across the restart.
 Baseline, Main and High each passed 82,513 checks on Windows. These
 synthetic results cover one active pair of parameter sets. Full title
 playback and renderer output require separate runs.
+
+## Forward mixer counters during a headless opening
+
+Set `S4_AUDIO_TRACE=1` for a diagnostic run with `S4_VIDEO_TRACE=1`.
+The headless runner writes one stderr row for each completed forward tick,
+including ticks before `--from`. Internal seven-tick replays do not add rows.
+
+```text
+AUDIO 123 tv 6 5 pad 6 6
+```
+
+The two numbers per device count mixer blocks and blocks containing at
+least one nonzero sample. Each block contains 144 stereo pairs at 48 kHz.
+The example shows one silent TV block. A zero block count means no mixer
+delivery at that tick. These counts cover all mixed sound and cannot prove
+movie synchronization or physical playback. Keep traces local and disable
+both flags for timing. Compare the frame log with an untraced control
+using the same script and restore interval.
+
+The synthetic `tests/driver/fixture.py` check exercises the trace with an
+eight-tick restore interval, CPU drawing and a delayed frame log. It checks
+that the trace has one row per forward tick and leaves the frame hashes intact.
