@@ -365,3 +365,33 @@ python -m launcher.client --profile vanilla --rollback-check
 ```
 
 Use `--full-check` in place of `--rollback-check` for the complete 300-frame local test matrix. These are simulations. Both launch paths still need a rendered match, a stock comparison, separate save and content checks, real pads and an independent-machine direct match with rollback and rematch.
+
+### Saved landing timing on both seats
+
+Use a separate clean checkout of this revision, the complete supported
+US v304 title and two saved Options tags. In PowerShell, set `$game` to
+your own local title. Build and check the offline Legacy player first.
+
+```powershell
+py -3.12 tools/build_game.py --game "$game" --landing-player
+py -3.12 -m launcher.client --profile legacy --player-build landing-player --check-player "$game"
+```
+
+For the launcher, start `py -3.12 -m launcher.client --profile legacy --player-build landing-player`.
+Apply the two saved control maps in seat order, choose **Use tag buffers**
+with the same pair and **All aerials**, then select **Saved tags · all aerials**
+for landing. The equivalent local play command is
+
+```powershell
+py -3.12 -m launcher.client --profile legacy --player-build landing-player --play-local "$game" --legacy-control-tags P1 P2 --legacy-tag-landing
+```
+
+Replace P1 and P2 with the saved tag names. Each record supplies one map,
+jump window and automatic or manual landing choice for that player. The
+per-seat rule sets the window scope. Separate global reductions and
+independent window overrides are incompatible. The player receives only
+the settings. Edit or reset options between launches, then start the next
+match to read both records again. The offline adapters are for the two
+measured fighters and five aerial contacts. This mode is unavailable for
+Vanilla and peers. A successful startup check verifies neither contact
+timing nor controller input.

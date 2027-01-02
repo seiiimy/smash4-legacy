@@ -49,7 +49,7 @@ def trial_marker(build):
     return True
 
 
-def managed_player(build, image, *, allow_trial=False):
+def managed_player(build, image, *, allow_trial=False, allow_landing=False, require_landing=False):
     """Keep the last explicit player choice across unrelated reports. Never run a receipt path."""
     trial = trial_marker(build)
     if trial and not allow_trial:
@@ -70,6 +70,12 @@ def managed_player(build, image, *, allow_trial=False):
         folder = child(build, "game") if record["layout"] == "game" else child(child(build, "peers"), "driver")
         target = child(folder, "play" + EXT)
         expected = {"layout": record["layout"]}
+        if require_landing and record.get("landing_player") is not True:
+            raise Unavailable("Saved landing modes need a player built with --landing-player.")
+        if "landing_player" in record:
+            if not allow_landing or trial or record["layout"] != "game":
+                raise Unavailable("Choose an explicit offline Legacy landing player.")
+            expected["landing_player"] = True
         if trial:
             if record["layout"] != "game":
                 raise ValueError
@@ -202,7 +208,7 @@ def tag_record(profile, tag):
     with file.open("rb") as source:
         record = re.fullmatch(
             rb"s4-options-1\na ([0-7])\nb ([0-7])\nx ([0-7])\ny ([0-7])\nl ([0-7])\nr ([0-7])\n"
-            rb"zl ([0-7])\nzr ([0-7])\nmanual_landing [01]\nbuffer ([0-9]|10)\nrumble [01]\n",
+            rb"zl ([0-7])\nzr ([0-7])\nmanual_landing (?P<manual>[01])\nbuffer (?P<frames>[0-9]|10)\nrumble [01]\n",
             source.read(256))
     return record
 
@@ -213,7 +219,7 @@ def tag_buffer(profile, tag):
         return "0"
     if b"".join(record.groups()[:8]) != b"01234567":
         raise Unavailable("The landing jump pilot requires default controls. Choose another tag or reset its mapping.")
-    return record[9].decode("ascii")
+    return record["frames"].decode("ascii")
 
 
 def control_snapshot(profile, tags):
@@ -222,8 +228,12 @@ def control_snapshot(profile, tags):
 
 
 def control_pair(profile, tags):
+    return seat_options(profile, tags)[:2]
+
+
+def seat_options(profile, tags):
     """One immutable read per seat. No names or paths in the player arguments."""
-    maps, buffers = [], []
+    maps, buffers, landing = [], [], []
     for seat, tag in enumerate(tags, 1):
         try:
             record = tag_record(profile, tag)
@@ -235,8 +245,9 @@ def control_pair(profile, tags):
         if "0" not in mapping[:4] or "1" not in mapping[:4]:
             raise Unavailable(f"Keep A and B on the four face buttons for P{seat}.")
         maps.append(mapping)
-        buffers.append(record[9].decode("ascii"))
-    return ",".join(maps), ",".join(buffers)
+        buffers.append(record["frames"].decode("ascii"))
+        landing.append("manual" if record["manual"] == b"1" else "auto")
+    return ",".join(maps), ",".join(buffers), ",".join(landing)
 
 
 def console_python():
@@ -389,12 +400,13 @@ class Profile:
                                  or re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])", name)):
             raise ValueError("Choose a single build folder name inside private, for example player229.")
 
-    def player_files(self):
+    def player_files(self, *, require_landing=False):
         """Use only an explicit, successful build. Do not fall back to another installation."""
         native = child(child(ROOT, "private"), self.player_build or "full")
         image = child(child(native, "generated"), "image.bin")
         explicit = self.player_build is not None and self.player_build.lower() != "full"
-        target = managed_player(child(native, "build"), image, allow_trial=explicit)
+        target = managed_player(child(native, "build"), image, allow_trial=explicit,
+                                allow_landing=explicit and self.mode == "legacy", require_landing=require_landing)
         if target is None:
             raise Unavailable("No completed player receipt in this folder. Build it with --player first.")
         return target, image
@@ -523,7 +535,8 @@ class Profile:
     def play_local(self, game, native=NATIVE, *, outfits=None, gc_pads=None, gc_check=False, jump_windows=None,
                    jump_tags=None, auto_landing=False, dash=None, movement=None, neutral_landing=None,
                    jump_buttons=None, aerial_window=False, run_speed=False, walk_speed=False, traction=False,
-                   air_drift=False, fall_speed=False, gravity=False, jump_momentum=False, control_tags=None):
+                   air_drift=False, fall_speed=False, gravity=False, jump_momentum=False, control_tags=None,
+                   tag_landing=False):
         """Offline Vulkan preview. Use only the supplied settings, including for control runs."""
         if type(gc_check) is not bool or (gc_check and gc_pads is None):
             raise Unavailable("Choose two calibrated GameCube ports for the controller check.")
@@ -538,6 +551,14 @@ class Profile:
             if dash.is_symlink() or not dash.is_file() or not 0 < dash.stat().st_size < 65536:
                 raise Unavailable("Choose a local parameter file generated by game/prepare.py.")
             dash = dash.resolve()
+        if type(tag_landing) is not bool:
+            raise Unavailable("Invalid tag landing choice.")
+        if tag_landing:
+            if (self.mode != "legacy" or not self.player_build or control_tags is None
+                    or jump_windows is not None or auto_landing or neutral_landing is not None or aerial_window):
+                raise Unavailable("Use two Legacy control tags and a separate landing player without other landing overrides.")
+            if jump_tags is None:
+                jump_tags = control_tags
         pilot = jump_settings(self.mode, jump_windows, jump_tags, jump_buttons)
         if control_tags is not None and (
                 self.mode != "legacy" or gc_check
@@ -563,7 +584,7 @@ class Profile:
         # without touching either player's menu files.
         controls = None
         if control_tags is not None:
-            controls, saved_windows = control_pair(self.directory, control_tags)
+            controls, saved_windows, saved_landing = seat_options(self.directory, control_tags)
             if "jump_tags" in pilot:
                 jump_windows = saved_windows
         elif "jump_tags" in pilot:
@@ -571,7 +592,7 @@ class Profile:
         if self.player_build is not None:
             if native != NATIVE:
                 raise Unavailable("Choose only one player build.")
-            target, image = self.player_files()
+            target, image = self.player_files(require_landing=tag_landing)
         else:
             build_dir = child(native, "build")
             image = child(child(native, "generated"), "image.bin")
@@ -628,6 +649,8 @@ class Profile:
                                   ("jump-momentum", jump_momentum)):
                 if enabled:
                     command.extend(["--legacy-" + flag, "yes"])
+        if tag_landing:
+            command.extend(["--legacy-aerial-landing", saved_landing])
         if neutral_landing is not None:
             command.extend(["--legacy-neutral-landing", neutral_landing])
         if gc_pads is not None:
@@ -675,6 +698,8 @@ class Profile:
         detail = f" {label} P1,P2 = {jump_windows}." if jump_windows is not None else ""
         if controls is not None:
             detail += " Saved controls requested for both seats."
+        if tag_landing:
+            detail += f" All-aerial timing P1,P2 = {saved_landing}."
         if auto_landing:
             detail += " Experimental auto landing requested."
         if dash is not None:
@@ -746,6 +771,8 @@ def main():
                          help="shorter landing lag for all five aerials (offline Legacy default)")
     landing.add_argument("--legacy-stock-landing", action="count",
                          help="use original aerial landing lag in offline Legacy")
+    landing.add_argument("--legacy-tag-landing", action="count", default=0,
+                         help="use both saved control tags for all-aerial landing timing and jump buffers")
     landing.add_argument("--legacy-neutral-landing", action="append", choices=NEUTRAL_LANDING,
                          help="experimental offline neutral air timing per player, requires the pilot build")
     parser.add_argument("--legacy-stock-buffer", action="count",
@@ -800,6 +827,12 @@ def main():
             args.profile != "legacy" or args.play_local is None or args.legacy_stock_landing != 1):
         parser.error("Specify --legacy-stock-landing once with Legacy --play-local")
     windows = args.legacy_aerial_window or args.legacy_jump_window
+    if args.legacy_tag_landing:
+        if (args.legacy_tag_landing != 1 or not args.legacy_control_tags or not args.player_build
+                or windows or args.legacy_stock_buffer):
+            parser.error("--legacy-tag-landing requires --player-build and --legacy-control-tags without other buffers")
+        if not args.legacy_jump_tags:
+            args.legacy_jump_tags = args.legacy_control_tags
     if args.legacy_stock_buffer and (
             args.profile != "legacy" or args.play_local is None or args.legacy_stock_buffer != 1
             or windows or args.legacy_jump_tags or args.legacy_jump_buttons):
@@ -874,7 +907,9 @@ def main():
         defaults = offline_defaults(args.profile)
         if not args.legacy_stock_buffer and not pilot and "jump_windows" in defaults:
             pilot["jump_windows"] = defaults["jump_windows"]
-        if not args.legacy_stock_landing and not args.legacy_neutral_landing and defaults.get("auto_landing"):
+        if args.legacy_tag_landing:
+            pilot["tag_landing"] = True
+        elif not args.legacy_stock_landing and not args.legacy_neutral_landing and defaults.get("auto_landing"):
             pilot["auto_landing"] = True
         if args.legacy_movement:
             pilot["movement"] = args.legacy_movement[0]
