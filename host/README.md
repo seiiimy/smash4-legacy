@@ -47,8 +47,12 @@ for delivery problems. Clear only after producer and consumer stop.
 
 On a dedicated Windows thread, create windows::Output, call start(pipe) with
 a prefilled queue and wait on a stop event and the event() handle using
-WaitForMultipleObjects. Call refill(pipe) on each render wake. Exit on stop
-or error, close on that thread and report the failure. The shared endpoint
+WaitForMultipleObjects. The local player also checks the endpoint padding
+after 20 ms without a render signal. Each check uses the same refill path,
+so a late wake on a full endpoint consumes no extra PCM. The player reports
+timeout checks separately from missing samples. Stop or a failed wait or
+refill ends the worker. Later TV blocks count as dropped without filling
+an abandoned pipe. Close the endpoint on that thread. The shared endpoint
 receives stereo 48 kHz signed PCM with OS format conversion. The helper never
 adjusts endpoint settings or volume. The test injects a memory device.
 

@@ -67,6 +67,44 @@ HRESULT service(Client& client, Render& render, UINT32 capacity, Pipe& queue) {
     return render.ReleaseBuffer(count, actual ? 0 : AUDCLNT_BUFFERFLAGS_SILENT);
 }
 
+// The render thread normally wakes on the endpoint event. A timeout is
+// neither a stop nor permission to replay a block. Use the same padding
+// query as a normal wake, so a late event on a full buffer is a no-op.
+class SpeakerFeed {
+    std::atomic<bool> stopped{false};
+    uint64_t rejected = 0;  // simulation thread only
+public:
+    static constexpr DWORD check_ms = 20;  // below the player's 48 ms priming reserve
+    PcmPipe<> queue;
+    uint64_t checks = 0;  // audio thread only
+
+    void stop() { stopped.store(true, std::memory_order_release); }
+    void submit(sound::Device device, const int16_t* pairs) {
+        if (device != sound::TV) return;
+        if (stopped.load(std::memory_order_acquire)) rejected += sound::PAIRS;
+        else queue.submit(device, pairs);
+    }
+    uint64_t dropped() const { return queue.dropped() + rejected; }
+
+    template<class Wait, class Refill>
+    HRESULT run(Wait wait, Refill refill) {
+        while (!stopped.load(std::memory_order_acquire)) {
+            const DWORD result = wait(check_ms);
+            if (result == WAIT_OBJECT_0 || stopped.load(std::memory_order_acquire)) break;
+            if (result == WAIT_TIMEOUT) ++checks;
+            else if (result != WAIT_OBJECT_0 + 1) {
+                const DWORD code = result == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+                stop();
+                return code ? HRESULT_FROM_WIN32(code) : E_UNEXPECTED;
+            }
+            const HRESULT hr = refill(queue);
+            if (FAILED(hr)) { stop(); return hr; }
+        }
+        stop();
+        return S_OK;
+    }
+};
+
 // Construct, run and destroy this object on one dedicated thread. Wait on
 // its event together with the host's stop event. No COM work on game threads.
 class Output {
