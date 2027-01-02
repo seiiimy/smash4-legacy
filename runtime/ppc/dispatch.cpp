@@ -25,19 +25,16 @@ uint8_t* span(uint32_t ea, uint32_t bytes, bool write) {
 }
 
 // Two levels: 64 KB of addresses each, filled only where there is code.
-static Fn* pages[65536];
+Fn* dispatch_detail::pages[65536];
 void set_function(uint32_t addr, Fn fn) {
-  Fn*& page = pages[addr >> 16];
+  Fn*& page = dispatch_detail::pages[addr >> 16];
   if (!page) page = new Fn[16384]();
   page[(addr & 0xFFFF) >> 2] = fn;
 }
-Fn lookup(uint32_t addr) {
-  const Fn* page = pages[addr >> 16];
-  return page && !(addr & 3) ? page[(addr & 0xFFFF) >> 2] : nullptr;
-}
+Fn lookup(uint32_t addr) { return dispatch_detail::find(addr); }
+#if !defined(S4_LOCAL_CALL_SITES) || !S4_LOCAL_CALL_SITES
 void call(Context& c, uint8_t* m, uint32_t addr) {
-  const Fn fn = lookup(addr);
-  if (!fn) fatal(c, "call to an address with no function", addr);
-  fn(c, m);
+  dispatch_detail::invoke(c, m, addr);
 }
+#endif
 }  // namespace ppc

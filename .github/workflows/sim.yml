@@ -1,0 +1,35 @@
+name: Verify dynamic dispatch at every synthetic call site
+"on":
+  push:
+    branches: [hero/check-sites-416]
+permissions: {}
+jobs:
+  cpu:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang++]
+    steps:
+      - name: Test isolated public source with synthetic inputs
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          grep -m1 'model name' /proc/cpuinfo
+          grep -qw avx2 /proc/cpuinfo
+          export PYTHONDONTWRITEBYTECODE=1
+          cd "$GITHUB_WORKSPACE"
+          opts=(-std=c++20 -O3 -fno-lto -ffp-contract=off -Iruntime/ppc tests/oracle/call_sites.cpp runtime/ppc/dispatch.cpp)
+          "$CXX" "${opts[@]}" -o "$RUNNER_TEMP/stock"
+          "$CXX" "${opts[@]}" -DS4_CHECK_RETURNS -DS4_LOCAL_CALL_SITES=1 -o "$RUNNER_TEMP/local"
+          "$RUNNER_TEMP/local"
+          "$RUNNER_TEMP/stock" --bench

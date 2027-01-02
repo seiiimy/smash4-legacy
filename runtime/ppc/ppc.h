@@ -40,7 +40,6 @@ using Fn = void (*)(Context&, uint8_t*);
 
 // ---- services in ppc_runtime.cpp ----
 [[noreturn]] void fatal(Context& c, const char* what, uint32_t a);
-void call(Context& c, uint8_t* m, uint32_t addr);     // indirect call by address
 void set_function(uint32_t addr, Fn fn);              // the dispatch table: also how a function is replaced
 Fn lookup(uint32_t addr);
 // Host address of guest bytes in one piece, or nullptr. For writing, it marks the pages as changed.
@@ -96,6 +95,30 @@ uint8_t* region(uint32_t ea, uint32_t bytes, bool write);   // nullptr: no memor
 #endif
 #define S4_HOT inline __attribute__((always_inline))
 #define S4_LIKELY(x) __builtin_expect(!!(x), 1)
+
+// Normally all indirect guest calls share one host branch in dispatch.cpp.
+// In a comparison build give each caller its own branch. Keep one mutable
+// table and re-read the current mapping on every call, including recursion.
+namespace dispatch_detail {
+extern Fn* pages[65536];
+S4_HOT Fn find(uint32_t addr) {
+  const Fn* page = pages[addr >> 16];
+  return page && !(addr & 3) ? page[(addr & 0xFFFF) >> 2] : nullptr;
+}
+S4_HOT void invoke(Context& c, uint8_t* m, uint32_t addr) {
+  const Fn fn = find(addr);
+  if (!fn) fatal(c, "call to an address with no function", addr);
+  fn(c, m);
+}
+}  // namespace dispatch_detail
+
+#if defined(S4_LOCAL_CALL_SITES) && S4_LOCAL_CALL_SITES
+S4_HOT void call(Context& c, uint8_t* m, uint32_t addr) {
+  dispatch_detail::invoke(c, m, addr);
+}
+#else
+void call(Context& c, uint8_t* m, uint32_t addr);
+#endif
 
 template <typename T> inline T swapped(T v) {
   if constexpr (sizeof(T) == 1) return v;

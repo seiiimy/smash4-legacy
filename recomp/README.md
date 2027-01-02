@@ -106,3 +106,33 @@ on Linux x86-64 with AVX and Clang 18. No game files are needed.
 Use a separate private output directory for opt-in builds. Keep this
 experiment off in release builds pending matched full-game replay,
 seven-step correction and timing checks.
+
+### Indirect call sites
+
+For an isolated comparison build define `S4_LOCAL_CALL_SITES=1` consistently
+in **all** generated and runtime translation units. Start with a fresh build
+directory. This inlines the mutable dispatch lookup and indirect call so
+different guest sites can have separate host branches. Every call still
+consults the current table. No dispatch target, alignment check, guest
+instruction or scheduling point is skipped. Keep this option off by default.
+Increased code size and instruction-cache pressure can outweigh any benefit.
+Do not enable it on mock targets that provide their own `ppc::call`.
+
+Synthetic Linux tests need the real dispatch implementation and no game data.
+Build the two files separately without link-time optimization. Use Clang 18
+or GCC with C++20.
+
+    clang++-18 -std=c++20 -O3 -fno-lto -ffp-contract=off -Iruntime/ppc tests/oracle/call_sites.cpp runtime/ppc/dispatch.cpp -o stock
+    clang++-18 -std=c++20 -O3 -fno-lto -ffp-contract=off -DS4_CHECK_RETURNS -DS4_LOCAL_CALL_SITES=1 -Iruntime/ppc tests/oracle/call_sites.cpp runtime/ppc/dispatch.cpp -o local
+    ./local
+    ./stock --bench
+
+Only the stock executable includes both paths. Its benchmark compares
+the shared branch against the inlined implementation in one process.
+Mode 0 uses eight distinct fixed destinations, mode 1 one shared destination,
+and mode 2 changes one destination per group. Each reports ns/call and
+the median trial/stock ratio after one warmup and nine ABBA repetitions.
+Lower is faster. The trial includes lookup inlining and any compiler changes
+it enables. A difference does not isolate the branch predictor. Compare
+binary size, full simulation, replay hashes and matched seven-step costs
+before adopting any change.
