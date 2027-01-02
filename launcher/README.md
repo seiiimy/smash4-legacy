@@ -2,6 +2,18 @@
 
 Open `Smash4Legacy.pyw` at the repository root with Python 3.12 and Tk, or run `python -m launcher.client`. Run this yourself when you want a window. The command line checks below are headless.
 
+### Use a separate Windows build
+
+From the repository root, replace `YOUR_GAME` with your local title path. Keep the generated image in the same build folder as its receipt.
+
+```bat
+tools\build_game.bat --game "YOUR_GAME" --folder private\player229 --player --build-only
+py -3.12 -m launcher.client --player-build player229 --check-player "YOUR_GAME"
+py -3.12 -m launcher.client --profile vanilla --player-build player229
+```
+
+Choose the local game and **Play offline**. The title bar shows the requested build. **Check player** checks startup and restore without opening devices. The diagnostic uses the common engine and leaves saves alone. For a direct stock launch, add `--play-local "YOUR_GAME"` to the last command. The selection lasts only for this launcher session. Switching profiles keeps the same player and keeps their saves separate. A missing or changed pair blocks startup. Omit `--player-build` for the usual installation.
+
 **Legacy** is selected on each normal start. It targets Melee-style movement, defense and landing recovery with the Legacy TE presentation. **Vanilla** selects regular Wii U gameplay with rollback. Its network path sends the stock pad state through without Legacy action, timing, assist, or hitlag callbacks. Both modes agree on the profile before frame one. There is no fallback between them.
 
 The launcher is a development build. It can test native boot, run a local rollback trial, check a peer connection, and synchronize scripted input with a peer. Use **Play offline** to start the local Vulkan player with the selected game and profile. Vanilla starts with stock rules. Legacy applies automatic landing recovery and the limited jump filter described below. Legacy can also stage an outfit pack and load a movement file. Other Legacy movement, menus and online play are still in development.

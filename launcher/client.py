@@ -359,10 +359,36 @@ def simulation_summary(answer, profile, slot, *, synthetic_pads=False):
 class Profile:
     mode: str = "legacy"
     storage: Path = PRIVATE
+    player_build: str | None = None  # One explicit private subfolder, never saved or read from a peer.
 
     def __post_init__(self):
         if self.mode not in PROFILES:
             raise ValueError("Unknown gameplay profile")
+        name = self.player_build
+        if name is not None and (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9 _-]{0,63}", name)
+                                 or name.endswith(" ") or name.lower() == "launcher"
+                                 or re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])", name)):
+            raise ValueError("Choose a single build folder name inside private, for example player229.")
+
+    def player_files(self):
+        """Use only an explicit, successful build. Do not fall back to another installation."""
+        native = child(child(ROOT, "private"), self.player_build or "full")
+        image = child(child(native, "generated"), "image.bin")
+        target = managed_player(child(native, "build"), image)
+        if target is None:
+            raise Unavailable("No completed player receipt in this folder. Build it with --player first.")
+        return target, image
+
+    def check_player(self, game):
+        """Check the actual player without presentation or any save destination."""
+        self.check_title(game)
+        target, image = self.player_files()
+        with tempfile.TemporaryDirectory(prefix="s4-startup-") as folder:
+            output = run([target, "--check-startup", image, "--game", Path(game).resolve()], cwd=Path(folder))
+        marker = "PASS player startup, 60 ticks and seven restored ticks (no presentation)"
+        if output.strip() != marker:
+            raise Unavailable("The selected player did not confirm startup and seven restored ticks.")
+        return marker
 
     @property
     def directory(self):
@@ -522,9 +548,14 @@ class Profile:
                 jump_windows = saved_windows
         elif "jump_tags" in pilot:
             jump_windows = ",".join(tag_buffer(self.directory, tag) for tag in pilot["jump_tags"])
-        build_dir = child(native, "build")
-        image = child(child(native, "generated"), "image.bin")
-        target = managed_player(build_dir, image)
+        if self.player_build is not None:
+            if native != NATIVE:
+                raise Unavailable("Choose only one player build.")
+            target, image = self.player_files()
+        else:
+            build_dir = child(native, "build")
+            image = child(child(native, "generated"), "image.bin")
+            target = managed_player(build_dir, image)
         if target is None:
             folder = child(build_dir, "game")
             target = child(folder, "play" + EXT)
@@ -539,7 +570,7 @@ class Profile:
                     target = peer if peer.exists() else child(folder, "play-card" + EXT)
                 elif target.is_file() and peer.is_file() and prefer_peer_player(native, image, target, peer):
                     target = peer
-        if not target.exists() and image.is_file():
+        if self.player_build is None and not target.exists() and image.is_file():
             optimized = child(native, "optimized")
             target = child(optimized, "play" + EXT)
             if target.is_file():
@@ -682,6 +713,10 @@ def main():
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument("--rollback-check", action="store_true")
     actions.add_argument("--full-check", action="store_true")
+    parser.add_argument("--player-build", action="append", metavar="NAME",
+                        help="use a completed --player build in private/NAME for this launch")
+    actions.add_argument("--check-player", type=Path, metavar="GAME",
+                         help="verify the managed offline player without opening devices or writing saves")
     actions.add_argument("--boot-check", type=Path)
     actions.add_argument("--play-local", type=Path, metavar="GAME", help="offline window with separate profile saves")
     landing = parser.add_mutually_exclusive_group()
@@ -791,6 +826,9 @@ def main():
         parser.error("--legacy-outfits requires a Legacy --boot-check or --play-local")
     if args.synthetic_pads and args.session is None:
         parser.error("--synthetic-pads requires --session")
+    if args.player_build and (len(args.player_build) != 1 or args.rollback_check or args.full_check
+                              or any(x is not None for x in (args.connect, args.session, args.glory_check, args.boot_check))):
+        parser.error("Specify one --player-build with the launcher, --play-local or --check-player.")
     if args.glory_check is not None:
         if args.profile != "vanilla":
             parser.error("--4glory-check requires --profile vanilla")
@@ -800,8 +838,10 @@ def main():
         if not report["file_check_passed"]:
             raise SystemExit(1)
         return
-    client = Profile(args.profile)
-    if args.rollback_check or args.full_check:
+    client = Profile(args.profile, player_build=args.player_build[0]) if args.player_build else Profile(args.profile)
+    if args.check_player is not None:
+        print(client.check_player(args.check_player))
+    elif args.rollback_check or args.full_check:
         print(client.rollback(args.bin_dir, args.full_check))
     elif args.play_local:
         pilot = jump_settings(args.profile, windows and windows[0],
