@@ -18,15 +18,15 @@ S4_HOT bool indexed_singles(Context& c, const uint8_t* m, uint32_t a, uint32_t b
   std::memcpy(&y, m + b, 4);
   const __m128i words = _mm_shuffle_epi8(_mm_set_epi32(0, 0, y, x),
     _mm_set_epi8(-1,-1,-1,-1,-1,-1,-1,-1, 4,5,6,7, 0,1,2,3));
-  // Signed zero and normal binary32 values widen exactly. Keep subnormals
-  // (including ambient DAZ and traps), infinities and all NaN payloads on
-  // the original path. The upper lanes are zero.
-  const __m128i mag = _mm_and_si128(words, _mm_set1_epi32(0x7fffffff));
-  const __m128i zero = _mm_setzero_si128();
-  const __m128i tiny = _mm_and_si128(_mm_cmpgt_epi32(mag, zero),
-                                    _mm_cmpgt_epi32(_mm_set1_epi32(0x00800000), mag));
-  const __m128i bad = _mm_or_si128(tiny, _mm_cmpgt_epi32(mag, _mm_set1_epi32(0x7f7fffff)));
-  if (!S4_LIKELY(_mm_testz_si128(bad, bad))) return false;
+  // After decrementing the exponent, the high seven exponent bits are
+  // all set exactly for input exponents 0 and 255. In those two classes,
+  // only a nonzero fraction needs the original path (subnormal or NaN).
+  // Both signs of zero and infinity widen exactly with no exception.
+  const __m128i biased = _mm_sub_epi32(words, _mm_set1_epi32(0x00800000));
+  const __m128i mask = _mm_set1_epi32(0x7f000000);
+  const __m128i limit = _mm_cmpeq_epi32(_mm_and_si128(biased, mask), mask);
+  const __m128i fraction = _mm_and_si128(words, _mm_set1_epi32(0x007fffff));
+  if (!S4_LIKELY(_mm_testz_si128(limit, fraction))) return false;
   const __m128d pair = _mm_cvtps_pd(_mm_castsi128_ps(words));
   c.f[d].ps0 = c.f[d].ps1 = _mm_cvtsd_f64(pair);
   c.f[e].ps0 = c.f[e].ps1 = _mm_cvtsd_f64(_mm_unpackhi_pd(pair, pair));

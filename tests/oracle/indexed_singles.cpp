@@ -144,6 +144,18 @@ int main(int argc, char** argv) {
   check(c.f[1].ps0 == 0.125 && c.f[1].u0 == c.f[1].u1);
   put(0, 0x7f800001);
   check(!ppc::indexed_singles(c, initial.ram.data(), 0, 4096, 1, 2));
+  for (uint32_t e=0;e<256;++e) for (uint32_t sign : {0u,0x80000000u})
+    for (uint32_t tail : {0u,1u,0x00400000u,0x007fffffu}) {
+      const uint32_t v = sign | (e << 23) | tail;
+      for (unsigned lane : {0u,1u}) {
+        put(lane ? 0 : 4096,0x3f800000);
+        put(lane ? 4096 : 0,v);
+        bool used = ppc::indexed_singles(c,initial.ram.data(),0,4096,1,2);
+        check(used == (!tail || (e != 0 && e != 255)));
+        if (used) check(c.f[1+lane].u0 == bits(ppc::from_single(v)));
+      }
+    }
+  std::puts("PASS 4096 lane, sign, exponent and fraction checks");
   const auto cases = verify(plain0, packed0) + verify(plain1, packed1);
   std::printf("synthetic indexed equivalence cases=%u\n", cases);
   if (argc == 2 && std::string_view(argv[1]) == "--bench")
