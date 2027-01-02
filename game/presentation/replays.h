@@ -143,7 +143,7 @@ public:
     // just the previous game and never forces a save when launching.
     bool pending_autosave() const { return automatic && retry_auto; }
     // How many autosaves the disk has not taken. They are only in memory, so a player should know.
-    int unsaved() const { return int(waiting.size()) + pending_autosave(); }
+    int unsaved() const { return int(waiting.size()) + retry_auto; }
     // When a game ends. The build is filled in here. Without autosave it is kept until the next game ends. An autosave that
     // failed is not replaced by the next game: it waits, and every later save takes it along, in the order of the games.
     Kept finished(Recording game) {
@@ -151,7 +151,9 @@ public:
         game.build = build;
         auto data = replay_file::write(game);
         if (data.empty()) return Kept::Failed;     // the game before it can still be saved
-        if (pending_autosave()) {
+        // The current option controls future games and the rotation gate.
+        // A failed automatic write still owns its bytes after a switch to manual.
+        if (retry_auto) {
             waiting.push_back(std::move(previous));
             size_t size = 0;
             for (const auto& w : waiting) size += w.size();

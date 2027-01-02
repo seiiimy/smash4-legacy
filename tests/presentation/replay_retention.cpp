@@ -152,16 +152,17 @@ void manual_and_limits() {
     disk = {};
     CHECK(replays.open(disk, "build", true));
     for (int n = 1; n <= 3; ++n) CHECK(replays.finished(game(n)) == Kept::Failed);
-    replays.autosave(false);                                // and the third is now an ordinary last game
-    CHECK(!replays.pending_autosave() && replays.unsaved() == 2 && replays.finished(game(4)) == Kept::Memory);
+    replays.autosave(false);  // game three was recorded before the change
+    CHECK(!replays.pending_autosave() && replays.unsaved() == 3);
+    CHECK(replays.finished(game(4)) == Kept::Memory && replays.unsaved() == 3 && disk.files.empty());
     disk.room = 99;
-    CHECK(replays.save_previous() == Kept::Saved && listed(disk) == "1 2 4 " && replays.unsaved() == 0);
+    CHECK(replays.save_previous() == Kept::Saved && listed(disk) == "1 2 3 4 " && replays.unsaved() == 0);
     // A game that cannot be written takes nobody's place.
     disk.room = 0;
     replays.autosave(true);
     CHECK(replays.finished(game(5)) == Kept::Failed && replays.finished(game(6, 0)) == Kept::Failed && replays.unsaved() == 1);
     disk.room = 99;
-    CHECK(replays.save_previous() == Kept::Saved && listed(disk) == "1 2 4 5 ");
+    CHECK(replays.save_previous() == Kept::Saved && listed(disk) == "1 2 3 4 5 ");
     // Memory is not endless. Games of an hour, and the oldest go first.
     disk = {};
     CHECK(replays.open(disk, "build", true));
