@@ -148,6 +148,7 @@ void differential() {
             os::wr32(node(1510)+prev,invalid);
             compare(ram,128,4*direction,false);
             compare(ram,4096,4*direction,false);
+            select_ram(ram);  // comparison used two temporary RAM images
             os::wr32(base+os::H_FREE+(back?0:4),invalid);
             compare(ram,4096,4*direction,false);
         }
@@ -225,6 +226,6 @@ int main(int argc,char** argv) {
         {"early",count,0,128,4,false},{"short",96,80,128,4,false},
         {"no-fit",count,count,4096,4,false},{"reverse-no-fit",count,count,4096,-4,false},
         {"late",count,count-1,128,32,false},{"reverse-late",count,0,128,-32,false},
-        {"middle",count,count/2,128,4,false},{"nearest",count,count/3,59,4,true}
+        {"middle",count,count/2,128,4,false},{"nearest",count,count/3,4,4,true}
     }}) measure(x);
 }
