@@ -117,7 +117,8 @@ LEAF_OPS = frozenset("""
 class Emitter:
     def __init__(self, program, *, widened_single=False, multi_transfer=False, batch_reverse=False,
                  adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False,
-                 inline_leaves=False, local_indices=(), fold_countdowns=False, paired_math=False):
+                 inline_leaves=False, local_indices=(), fold_countdowns=False, paired_math=False,
+                 store_groups=False, inline_transfers=False):
         self.p = program
         self.paired_math = paired_math
         self.math_sites = 0
@@ -125,6 +126,10 @@ class Emitter:
         self.multi_transfer = multi_transfer
         self.batch_reverse = batch_reverse
         self.uses_reverse = False
+        self.store_groups = store_groups
+        self.store_runs = self.store_count = 0
+        self.inline_transfers = inline_transfers
+        self.transfer_sites = 0
         self.adjacent_ops = set()
         if adjacent_psq_stores:
             self.adjacent_ops.add("psq_st")
@@ -178,6 +183,37 @@ class Emitter:
             return None
         self.uses_reverse = True
         return f"ppc::reverse_lc_prefix(c, {R(base)}, {R(count)});"
+
+    _store_widths = {"stb": 1, "sth": 2, "stw": 4, "stfs": 4, "stfd": 8}
+
+    def _store_group(self, code, pos, labels):
+        # Plain D-form only. Sources are register reads with no updates.
+        # Do not absorb a second entry, return point or branch target.
+        first = code[pos][1]
+        low = high = first.f["simm"]
+        run = []
+        for address, op in code[pos:pos+8]:
+            if (run and address in labels) or not op or op.op not in self._store_widths:
+                break
+            offset = op.f["simm"]
+            start = min(low, offset)
+            stop = max(high, offset + self._store_widths[op.op])
+            if op.f["ra"] != first.f["ra"] or stop - start > 4096:
+                break
+            low, high = start, stop
+            run.append(op)
+        if len(run) < 2:
+            return None
+        args = []
+        for op in run:
+            n = op.f["rd"]
+            value = {"stb": f"uint8_t({R(n)})", "sth": f"uint16_t({R(n)})", "stw": R(n),
+                     "stfs": f"ppc::to_single({F0(n)})", "stfd": U0(n)}[op.op]
+            args.append(f'ppc::store_field<{op.f["simm"] - low}>({value})')
+        base = ea_d({"ra": first.f["ra"], "simm": low})
+        self.store_runs += 1
+        self.store_count += len(run)
+        return len(run), f"ppc::store_group(c, m, {base}, {', '.join(args)});"
 
     @staticmethod
     def _adjacent_transfers(first, second):
@@ -268,6 +304,14 @@ class Emitter:
                             self.wide.add(op.f["fd"])
                         last = op
                     out.append("  }")
+                    continue
+            if self.store_groups and i.op in self._store_widths:
+                group = self._store_group(code, (a-lo)//4, labels)
+                if group:
+                    count, text = group
+                    out.append("  " + text)
+                    for _ in range(count-1):
+                        _, last = next(instructions)
                     continue
             if i.op in self.adjacent_ops and a + 4 < hi and a + 4 not in labels:
                 pair = self._adjacent_transfers(i, code[(a-lo)//4 + 1][1])
@@ -480,7 +524,11 @@ class Emitter:
         if op == "stfiwx": return "ppc::st32(c, m, %s, (uint32_t)%s);" % (ea_x(f), U0(f["fs"]))
         if op.startswith("psq_"):
             x = op.rstrip("u").endswith("x") or op.endswith("ux")
-            fn = "ppc::psq_load" if op[4] == "l" else "ppc::psq_store"
+            if self.inline_transfers and not f["w"]:
+                self.transfer_sites += 1
+                fn = "ppc::local_pair_load" if op[4] == "l" else "ppc::local_pair_store"
+            else:
+                fn = "ppc::psq_load" if op[4] == "l" else "ppc::psq_store"
             if op.endswith("u") or op.endswith("ux"):
                 ea = "%s + %s" % (ra, rb) if x else "%s %s" % (ra, imm(f["simm12"]))
                 return "{ const uint32_t ea = %s; %s(c, m, ea, %d, %d, %d); %s = ea; }" % (ea, fn, f["fd"], f["w"], f["i"], ra)

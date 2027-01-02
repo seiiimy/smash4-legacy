@@ -77,8 +77,8 @@ static Observed observe(const Input& x, bool store, bool local) {
   g_dirty[2]=0x73;
   try {
     if (local) {
-      if (store) ppc::psq_store(c,m,x.ea,x.reg,x.width,x.i);
-      else ppc::psq_load(c,m,x.ea,x.reg,x.width,x.i);
+      if (store) ppc::local_pair_store(c,m,x.ea,x.reg,x.width,x.i);
+      else ppc::local_pair_load(c,m,x.ea,x.reg,x.width,x.i);
     } else {
       Transfer op=store ? &ppc::psq_store : &ppc::psq_load;
       op(c,m,x.ea,x.reg,x.width,x.i);
@@ -142,8 +142,8 @@ template<bool Local,bool Math>
     const uint32_t x=(j&511)*8;
     const uint32_t y=page+((j*37)&511)*8;
     if constexpr (Local) {
-      ppc::psq_load(c,m,x,5,0,0);
-      ppc::psq_load(c,m,y,7,0,0);
+      ppc::local_pair_load(c,m,x,5,0,0);
+      ppc::local_pair_load(c,m,y,7,0,0);
     } else {
       (ppc::psq_load)(c,m,x,5,0,0);
       (ppc::psq_load)(c,m,y,7,0,0);
@@ -155,8 +155,8 @@ template<bool Local,bool Math>
       c.f[7].ps1=b;
     }
     if constexpr (Local) {
-      ppc::psq_store(c,m,x,7,0,0);
-      ppc::psq_store(c,m,Math ? 2*page+x : y,5,0,0);
+      ppc::local_pair_store(c,m,x,7,0,0);
+      ppc::local_pair_store(c,m,Math ? 2*page+x : y,5,0,0);
     } else {
       (ppc::psq_store)(c,m,x,7,0,0);
       (ppc::psq_store)(c,m,Math ? 2*page+x : y,5,0,0);

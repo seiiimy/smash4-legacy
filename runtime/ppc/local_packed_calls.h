@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Force-include on selected generated units only. The runtime retains its
+// Included only in opted-in generated units. The runtime retains its
 // ordinary six-argument ABI, including all quantization and fault behavior.
 #pragma once
 #include "ppc.h"
@@ -51,8 +51,3 @@ S4_HOT void local_pair_store(Context& c, uint8_t* m, uint32_t ea, uint32_t r, ui
   psq_store(c,m,ea,r,w,i);
 }
 }  // namespace ppc
-
-// Function-like macros only. Taking the address of an original helper or
-// calling it as (ppc::psq_load)(...) continues to select the runtime ABI.
-#define psq_load(...) local_pair_load(__VA_ARGS__)
-#define psq_store(...) local_pair_store(__VA_ARGS__)

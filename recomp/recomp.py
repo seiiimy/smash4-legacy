@@ -5,7 +5,7 @@
 The output is made from the game, so it must stay in private/. Only files that changed are written, so
 a rebuild compiles only those. SPDX-License-Identifier: GPL-3.0-or-later
 """
-import argparse, collections, json, multiprocessing, os, pathlib, struct, sys, time, zlib
+import argparse, collections, functools, json, multiprocessing, os, pathlib, struct, sys, time, zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rpx import Rpx, RpxError, NOBITS, F_ALLOC, RPL_IMPORTS
@@ -34,7 +34,7 @@ def _start_worker(rpx_path, folder):
     out_dir = pathlib.Path(folder)
 
 
-def _write_file(job):
+def _write_file(job, *, store_groups=False, inline_transfers=False):
     # Private comparison scripts also pass the original four-field jobs.
     if 4 <= len(job) < 12:
         job = (*job, *([False] * (12-len(job))))
@@ -44,7 +44,8 @@ def _write_file(job):
                 batch_reverse=batch_reverse, adjacent_psq_stores=adjacent_psq_stores,
                 adjacent_psq_loads=adjacent_psq_loads, paired_products=paired_products,
                 inline_leaves=inline_leaves, local_indices=range(first, last),
-                fold_countdowns=fold_countdowns, paired_math=paired_math)
+                fold_countdowns=fold_countdowns, paired_math=paired_math,
+                store_groups=store_groups, inline_transfers=inline_transfers)
     body, bad, own = [], [], set()
     for i in range(first, last):
         text, b = e.function(i)
@@ -61,6 +62,10 @@ def _write_file(job):
         helper += '#include "reverse_words.h"\n'
     if any(e.adjacent_sites.values()):
         helper += '#include "adjacent_psq.h"\n'
+    if e.store_runs:
+        helper += '#include "store_group.h"\n'
+    if e.transfer_sites:
+        helper += '#include "local_packed_calls.h"\n'
     if e.math_sites:
         helper += '#include "paired_math.h"\n'
     if e.product_sites:
@@ -68,6 +73,10 @@ def _write_file(job):
     changed = write_if_changed(out_dir / name, HEAD + helper + decls + "\n" + "\n".join(body))
     result = name, changed, bad, e.float_records, e.used_imports
     counts = dict(e.adjacent_sites)
+    if inline_transfers:
+        counts["inline_transfers"] = e.transfer_sites
+    if store_groups:
+        counts.update(store_runs=e.store_runs, grouped_stores=e.store_count)
     if paired_math:
         counts["paired_math"] = e.math_sites
     if paired_products:
@@ -76,7 +85,8 @@ def _write_file(job):
         counts["countdowns"] = e.countdown_sites
     if inline_leaves:
         counts["inline_leaves"] = e.leaf_sites
-    return (*result, counts) if e.adjacent_ops or paired_products or inline_leaves or fold_countdowns or paired_math else result
+    return (*result, counts) if (e.adjacent_ops or paired_products or inline_leaves or fold_countdowns
+                                 or paired_math or store_groups or inline_transfers) else result
 
 
 def main():
@@ -96,6 +106,10 @@ def main():
                     help="experimental: combine adjacent unquantized paired stores in main RAM")
     ap.add_argument("--adjacent-psq-loads", action="store_true",
                     help="experimental: combine adjacent unquantized paired loads in main RAM")
+    ap.add_argument("--inline-transfers", action="store_true",
+                    help="experimental: move two-lane RAM transfers into generated callers")
+    ap.add_argument("--store-groups", action="store_true",
+                    help="experimental: share RAM bounds and dirty markers across adjacent scalar stores")
     ap.add_argument("--paired-math", action="store_true",
                     help="experimental: process both lanes of paired arithmetic with one operation")
     ap.add_argument("--paired-products", action="store_true",
@@ -131,12 +145,13 @@ def main():
             first, size = i + 1, 0
     # Every worker holds its own copy of the game, so the default stays small.
     n = min(args.jobs or min(4, os.cpu_count() or 1), len(jobs))
+    writer = functools.partial(_write_file, store_groups=args.store_groups, inline_transfers=args.inline_transfers)
     if n > 1:
         with multiprocessing.Pool(n, _start_worker, (args.rpx, args.out)) as pool:
-            results = pool.map(_write_file, jobs, chunksize=1)
+            results = pool.map(writer, jobs, chunksize=1)
     else:
         _start_worker(args.rpx, args.out)
-        results = [_write_file(j) for j in jobs]
+        results = [writer(j) for j in jobs]
 
     names = [r[0] for r in results]
     bad = [a for r in results for a in r[2]]
@@ -210,6 +225,11 @@ void register_functions();
         report.update(adjacent_psq_stores=True, adjacent_psq_store_sites=sum(r[5]["psq_st"] for r in results))
     if args.adjacent_psq_loads:
         report.update(adjacent_psq_loads=True, adjacent_psq_load_sites=sum(r[5]["psq_l"] for r in results))
+    if args.inline_transfers:
+        report.update(inline_transfers=True, inline_transfer_sites=sum(r[5]["inline_transfers"] for r in results))
+    if args.store_groups:
+        report.update(store_groups=True, store_runs=sum(r[5]["store_runs"] for r in results),
+                      grouped_stores=sum(r[5]["grouped_stores"] for r in results))
     if args.paired_math:
         report.update(paired_math=True, paired_math_sites=sum(r[5]["paired_math"] for r in results))
     if args.paired_products:

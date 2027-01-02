@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Optional paired arithmetic. The generator proves Wide using the same
-// straight-line facts as wide_mac. Both inputs are consumed before committing.
+// straight-line facts as wide_mac. All inputs are consumed before committing.
 #pragma once
 #include "ppc.h"
 #if defined(__AVX2__) && defined(__FMA__) && !defined(__FAST_MATH__)
