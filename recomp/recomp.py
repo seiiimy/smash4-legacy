@@ -36,13 +36,14 @@ def _start_worker(rpx_path, folder):
 
 def _write_file(job):
     # Private comparison scripts also pass the original four-field jobs.
-    if 4 <= len(job) < 9:
-        job = (*job, *([False] * (9-len(job))))
+    if 4 <= len(job) < 10:
+        job = (*job, *([False] * (10-len(job))))
     (number, first, last, widened_single, multi_transfer, batch_reverse,
-     adjacent_psq_stores, adjacent_psq_loads, paired_products) = job
+     adjacent_psq_stores, adjacent_psq_loads, paired_products, fold_countdowns) = job
     e = Emitter(program, widened_single=widened_single, multi_transfer=multi_transfer,
                 batch_reverse=batch_reverse, adjacent_psq_stores=adjacent_psq_stores,
-                adjacent_psq_loads=adjacent_psq_loads, paired_products=paired_products)
+                adjacent_psq_loads=adjacent_psq_loads, paired_products=paired_products,
+                fold_countdowns=fold_countdowns)
     body, bad, own = [], [], set()
     for i in range(first, last):
         text, b = e.function(i)
@@ -53,6 +54,8 @@ def _write_file(job):
     decls = "".join("void %s(ppc::Context&, uint8_t*);\n" % fname(a) for a in sorted(e.used | own))
     name = "code_%04d.cpp" % number
     helper = WIDE_MAC if e.uses_wide_mac else ""
+    if e.countdown_sites:
+        helper += '#include "countdown.h"\n'
     if e.uses_reverse:
         helper += '#include "reverse_words.h"\n'
     if any(e.adjacent_sites.values()):
@@ -61,6 +64,11 @@ def _write_file(job):
         helper += '#include "paired_products.h"\n'
     changed = write_if_changed(out_dir / name, HEAD + helper + decls + "\n" + "\n".join(body))
     result = name, changed, bad, e.float_records, e.used_imports
+    if fold_countdowns:
+        sites = dict(e.adjacent_sites, countdowns=e.countdown_sites)
+        if paired_products:
+            sites["paired_products"] = e.product_sites
+        return (*result, sites)
     if paired_products:
         return (*result, dict(e.adjacent_sites, paired_products=e.product_sites))
     return (*result, e.adjacent_sites) if e.adjacent_ops else result
@@ -85,6 +93,8 @@ def main():
                     help="experimental: combine adjacent unquantized paired loads in main RAM")
     ap.add_argument("--paired-products", action="store_true",
                     help="experimental: pack independent paired multiplies followed by a paired sum")
+    ap.add_argument("--fold-countdowns", action="store_true",
+                    help="experimental: combine register decrements between exact scheduler polls")
     args = ap.parse_args()
     t0 = time.time()
     folder = pathlib.Path(args.out)
@@ -108,7 +118,7 @@ def main():
         if size >= args.words_per_file or i == count - 1:
             jobs.append((len(jobs), first, i + 1, args.widened_single, args.multi_transfer,
                          args.batch_reverse, args.adjacent_psq_stores, args.adjacent_psq_loads,
-                         args.paired_products))
+                         args.paired_products, args.fold_countdowns))
             first, size = i + 1, 0
     # Every worker holds its own copy of the game, so the default stays small.
     n = min(args.jobs or min(4, os.cpu_count() or 1), len(jobs))
@@ -191,6 +201,8 @@ void register_functions();
         report.update(adjacent_psq_stores=True, adjacent_psq_store_sites=sum(r[5]["psq_st"] for r in results))
     if args.adjacent_psq_loads:
         report.update(adjacent_psq_loads=True, adjacent_psq_load_sites=sum(r[5]["psq_l"] for r in results))
+    if args.fold_countdowns:
+        report.update(fold_countdowns=True, countdown_sites=sum(r[5]["countdowns"] for r in results))
     if args.paired_products:
         report.update(paired_products=True, paired_product_sites=sum(r[5]["paired_products"] for r in results))
     (folder / "report.json").write_text(json.dumps(report, indent=1))

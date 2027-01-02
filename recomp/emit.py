@@ -94,12 +94,14 @@ static inline double wide_mac(double a, double k, double b) {
 
 class Emitter:
     def __init__(self, program, *, widened_single=False, multi_transfer=False, batch_reverse=False,
-                 adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False):
+                 adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False, fold_countdowns=False):
         self.p = program
         self.widened_single = widened_single
         self.multi_transfer = multi_transfer
         self.batch_reverse = batch_reverse
         self.uses_reverse = False
+        self.fold_countdowns = fold_countdowns
+        self.countdown_sites = 0
         self.adjacent_ops = set()
         if adjacent_psq_stores:
             self.adjacent_ops.add("psq_st")
@@ -113,6 +115,19 @@ class Emitter:
         self.used = set()        # functions named in the current file
         self.used_imports = set()
         self.float_records = 0   # fadd. and friends: they read status bits we do not track
+
+    def _countdown_prefix(self, code, pos, labels):
+        # addic. rD,rD,-k ; bge cr0,.-4. Match BO, BI, AA and LK exactly.
+        if pos + 1 >= len(code):
+            return None
+        (start, dec), (pc, branch) = code[pos:pos+2]
+        if pc in labels or not branch or branch.op != "bc" or branch.raw != 0x4080fffc:
+            return None
+        f = dec.f
+        if f["rd"] != f["ra"] or f["simm"] >= 0 or self.p.branch_target(pc, branch.raw) != start:
+            return None
+        self.countdown_sites += 1
+        return f'ppc::countdown_prefix<{-f["simm"]}>(c, {R(f["rd"])});'
 
     def _reverse_prefix(self, code, pos):
         # Only recognize an in-place word swap with three independent
@@ -238,6 +253,10 @@ class Emitter:
                         # execution continues, including on the scalar path.
                         self.wide.update((i.f["fd"], last.f["fd"]))
                     continue
+            if self.fold_countdowns and a in labels and i.op == "addic_rc":
+                prefix = self._countdown_prefix(code, (a - lo) // 4, labels)
+                if prefix:
+                    out.append("  " + prefix)
             if self.batch_reverse and a in labels and i.op == "lwzu":
                 prefix = self._reverse_prefix(code, (a - lo) // 4)
                 if prefix:

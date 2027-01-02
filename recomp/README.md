@@ -106,3 +106,22 @@ on Linux x86-64 with AVX and Clang 18. No game files are needed.
 Use a separate private output directory for opt-in builds. Keep this
 experiment off in release builds pending matched full-game replay,
 seven-step correction and timing checks.
+
+Use `--fold-countdowns` only in a separate comparison build. A recognized
+loop contains exactly an addic. with a negative immediate and identical
+source and destination followed by a relative non-linking bge on CR0
+back to that instruction. The generated helper combines nonnegative
+decrements before the next poll. It retains the original instructions
+for the poll and exit, and recomputes its prefix from the live register
+on every resume. Negative inputs and noncanonical sticky overflow retain
+scalar execution. No memory instruction or scheduler callback is removed.
+
+With this option, `countdown_sites` in the report counts recognized static
+loops. Run the source tests and separate C++20 differential as follows.
+
+    python -I -B tests/oracle/test_countdown.py -v
+    python -I -B tests/oracle/test_countdown.py --native
+
+The synthetic comparison reports callback snapshots and both timing orders
+for several loop lengths. Measure real hit counts, replay agreement and
+whole-correction timings separately before considering a default change.
