@@ -29,6 +29,9 @@ State& state() { return *g; }
 uint8_t* host_stack_top(int i) { return stacks + (size_t)(i + 1) * HOST_STACK; }
 bool on_thread() { return current >= 0; }
 Thread& self() { return g->threads[current]; }
+#if defined(S4_LOCAL_MUTEX_PAIR) && S4_LOCAL_MUTEX_PAIR
+uint32_t running_handle() { return on_thread() ? self().handle : 0; }
+#endif
 uint64_t now() { return g->now; }
 
 void init() {

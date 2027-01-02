@@ -83,7 +83,8 @@ class WidenedSingle(unittest.TestCase):
                 text = Path(tmp, name).read_text()
                 self.assertEqual("static inline double wide_mac" in text, active)
                 self.assertEqual("ppc::f25(" in text, not active)
-                self.assertEqual("ppc::madds(" in text, not active)
+                self.assertEqual("ppc::madds(" in text.replace(recomp.WIDE_MAC, ""), not active)
+                self.assertNotIn("ppc::fs(c, wide_mac", text)
                 if not active:
                     self.assertIn(Emitter(p).function(0)[0], text)
 
@@ -102,8 +103,8 @@ int main() {
       if (ppc::bits(k) != ppc::bits(ppc::f25(k))) return 1;
       for (uint32_t x : edges) for (uint32_t y : edges) {
         const double a = ppc::from_single(x), b = ppc::from_single(y);
-        if (ppc::bits(wide_mac<false>(a,k,b)) != ppc::bits(ppc::madds(a,k,b))) return 2;
-        if (ppc::bits(wide_mac<true>(a,k,b)) != ppc::bits(ppc::msubs(a,k,b))) return 3;
+        if (ppc::bits(wide_mac<false>(c,a,k,b)) != ppc::bits(ppc::fs(c,ppc::madds(a,k,b)))) return 2;
+        if (ppc::bits(wide_mac<true>(c,a,k,b)) != ppc::bits(ppc::fs(c,ppc::msubs(a,k,b)))) return 3;
         const double single = ppc::fs(c, ppc::mul(a,b));
         if (ppc::bits(single) != ppc::bits(ppc::f25(single))) return 4;
       }
@@ -111,8 +112,8 @@ int main() {
   }
   // Halfway with the last rounding bit changed by a small addend.
   for (double small : {-0x1p-60,0x1p-60})
-    if (ppc::bits(wide_mac<false>(1+0x1p-24,1,small)) !=
-        ppc::bits(ppc::madds(1+0x1p-24,1,small))) return 5;
+    if (ppc::bits(wide_mac<false>(c,1+0x1p-24,1,small)) !=
+        ppc::bits(ppc::fs(c,ppc::madds(1+0x1p-24,1,small)))) return 5;
 }
 """
         with tempfile.TemporaryDirectory() as tmp:
