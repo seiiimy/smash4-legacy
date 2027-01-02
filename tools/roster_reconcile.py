@@ -203,6 +203,10 @@ def reconcile(source, moves, floor, specials, *, aerial_revision=None):
                 and floor["summary"]["linear_hitboxes"] == ground.interval_summary(floor["fighters"]),
                 "ground event or clip totals disagree")
         clips["ground_clip_comparison"] = comparison
+    if "horizontal" in floor["summary"] or any("horizontal" in row for row in floor["fighters"].values()):
+        horizontal = ground.horizontal_summary(floor["fighters"])
+        require(identical(horizontal, floor["summary"].get("horizontal")), "horizontal totals disagree")
+        clips["ground_horizontal"] = horizontal
     sc = families(specials, len(names))
     lower = max(len(affected), sc["slots_with_gaps"])
     upper = min(len(names), len(affected) + sc["slots_with_gaps"])

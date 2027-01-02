@@ -1,6 +1,10 @@
 """Read-only ground action source audit, aggregate stdout only.
 
 python -B tools/hero_ground.py --game BASE --update UPDATE [--reference ZSS_FINISH] [--report private/ground.json]
+Add --horizontal to check default side tilts and smashes separately from
+the original ground totals. Suffixed labels never fill a missing default.
+A split-name candidate has a body key and a separate clip name. The two
+are not a verified link. This check does not establish input dispatch.
 Checks exact labels only. A gap may be a variant, article or shared action.
 Positive field 2 and a bounded script do not establish in-game timing.
 Optional reference verifies the linear decoder against twelve local body scripts.
@@ -446,7 +450,122 @@ def clip_summary(evidence):
     return dict(counts)
 
 
-def fighter(dump, actor, evidence=None, reference=None):
+# Separate from ACTIONS so existing 18-action reports stay comparable.
+# A matching label is not evidence that an input selects it. In particular,
+# never truncate an angle, strength, speed or sequence suffix to get a match.
+HORIZONTAL = {"attacks3": "c01", "attacks4": "c03"}
+HORIZONTAL_STATES = {"no_exact_motion", "ambiguous_motion", "missing_animation",
+                     "ambiguous_animation", "wrong_group", "invalid_animation",
+                     "unchecked_animation", "no_body_script", "invalid_body_script", "source_link"}
+
+
+def split_shape(stem, default, variants):
+    # A separate straight clip can share a stem with a body key. Don't
+    # interpret the suffix as straight when strength labels also exist.
+    return (default == "missing_animation" and variants.get(stem+"s") == "no_exact_motion"
+            and not any(stem+s in variants for s in ("w", "ss", "sw")))
+
+
+def horizontal_sources(actor, ids, names, commands):
+    """Keep default and suffixed labels independent, including absent defaults."""
+    pattern = re.compile(rb"fit" + re.escape(actor.encode("ascii")) +
+                         rb"bodymain([a-z][0-9]{2})([a-z0-9_]+)\.omo")
+    clips = {}
+    labels = set()
+    for path, headers in names.items():
+        match = pattern.fullmatch(path)
+        if match:
+            group, label = (v.decode("ascii") for v in match.groups())
+            labels.add(label)
+            key = zlib.crc32(label.encode("ascii"))
+            clips.setdefault(key, []).extend((label, group, ok) for ok in headers)
+    counts = Counter(ids)
+
+    def status(label, group):
+        key = zlib.crc32(label.encode("ascii"))
+        if not counts[key]:
+            return "no_exact_motion"
+        if counts[key] != 1:
+            return "ambiguous_motion"
+        found = clips.get(key, [])
+        if not found:
+            return "missing_animation"
+        if len(found) != 1 or found[0][0] != label:
+            return "ambiguous_animation"
+        if found[0][1] != group:
+            return "wrong_group"
+        if found[0][2] is None:  # Directory-only inventories lack clip headers.
+            return "unchecked_animation"
+        if found[0][2] is not True:
+            return "invalid_animation"
+        if key not in commands:
+            return "no_body_script"
+        try:
+            moves.signature(commands[key])  # Script boundaries only.
+        except ValueError:
+            return "invalid_body_script"
+        return "source_link"
+
+    result = {}
+    for stem, group in HORIZONTAL.items():
+        variants = {n for n in labels if n.startswith(stem) and n != stem}
+        # Also retain unresolved suffix keys even if the clip is absent.
+        for suffix in ("w", "s", "ss", "sw"):
+            key = zlib.crc32((stem + suffix).encode("ascii"))
+            if key in commands or key in counts:
+                variants.add(stem + suffix)
+        row = dict(default=status(stem, group),
+                   variants={n: status(n, group) for n in sorted(variants)})
+        result[stem] = row
+        if not split_shape(stem, row["default"], row["variants"]):
+            continue
+        body = zlib.crc32(stem.encode("ascii"))
+        name = stem + "s"
+        key = zlib.crc32(name.encode("ascii"))
+        # Keep both original outcomes. A second script, colliding label,
+        # bad header or an unexpected group makes the pairing ambiguous.
+        found = clips.get(key, [])
+        if (body not in commands or key in commands or len(found) != 1
+                or found[0][:2] != (name, group)):
+            continue
+        try:
+            moves.signature(commands[body])
+        except ValueError:
+            continue
+        if found[0][2] is True:
+            row["split_candidate"] = "checked_header"
+        elif found[0][2] is None:
+            row["split_candidate"] = "directory_only"
+    return result
+
+
+def horizontal_summary(evidence):
+    totals = {stem: dict(default=Counter(), variants=Counter()) for stem in HORIZONTAL}
+    candidates = {stem: Counter() for stem in HORIZONTAL}
+    for row in evidence.values():
+        items = row.get("horizontal")
+        moves.need(isinstance(items, dict) and items.keys() == HORIZONTAL.keys(), "horizontal scope")
+        for stem, item in items.items():
+            moves.need(isinstance(item, dict) and
+                       item.keys() - {"split_candidate"} == {"default", "variants"}
+                       and item["default"] in HORIZONTAL_STATES and isinstance(item["variants"], dict),
+                       "bad horizontal record")
+            if "split_candidate" in item:
+                value = item["split_candidate"]
+                moves.need(value in ("directory_only", "checked_header") and
+                           split_shape(stem, item["default"], item["variants"]), "bad split candidate")
+                candidates[stem][value] += 1
+            totals[stem]["default"][item["default"]] += 1
+            for name, state in item["variants"].items():
+                moves.need(re.fullmatch(stem + "[a-z0-9_]+", name) and state in HORIZONTAL_STATES,
+                           "bad horizontal variant")
+                totals[stem]["variants"][state] += 1
+    return dict(fighters=len(evidence), default_probes=len(evidence)*len(HORIZONTAL),
+                actions=totals, split_candidates=candidates, dispatch_verified=False,
+                gameplay_accepted=False)
+
+
+def fighter(dump, actor, evidence=None, reference=None, *, horizontal=False):
     def read(path):
         _, stored, size, _ = dump.files[path]
         moves.need(0 < stored <= 24 << 20 and 0 < size <= 24 << 20, "bad resource length")
@@ -471,6 +590,8 @@ def fighter(dump, actor, evidence=None, reference=None):
         verify_reference(dump, reference, binary, game, params, ids, commands, status)
     if evidence is not None:
         windows, throws, other = {}, {}, {}
+        if horizontal:
+            other["horizontal"] = horizontal_sources(actor, ids, names, commands)
         if reference is not None:
             other.update(field_2={}, clip_frames={})
             for label, result in status.items():
@@ -545,13 +666,17 @@ def main():
     parser.add_argument("--update", required=True, type=Path)
     parser.add_argument("--reference", type=Path)
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--horizontal", action="store_true", help="audit side tilt and side smash sources")
     args = parser.parse_args()
     try:
         moves.roster.course()
         dump = moves.roster.Dump(args.game, args.update)
         evidence = {}
-        rows = [fighter(dump, actor, evidence, args.reference) for actor in moves.roster.outfits.NAMES]
+        rows = [fighter(dump, actor, evidence, args.reference, horizontal=args.horizontal)
+                for actor in moves.roster.outfits.NAMES]
         summary = summarize(rows)
+        if args.horizontal:
+            summary["horizontal"] = horizontal_summary(evidence)
         if args.reference:
             summary["linear_hitboxes"] = interval_summary(evidence)
             summary["clip_comparison"] = clip_summary(evidence)
