@@ -28,6 +28,9 @@ jobs:
           grep -qw avx2 /proc/cpuinfo
           export PYTHONDONTWRITEBYTECODE=1
           cd "$GITHUB_WORKSPACE"
+          python3 -m venv "$RUNNER_TEMP/roster"
+          source "$RUNNER_TEMP/roster/bin/activate"
+          python3 -m pip install --only-binary=:all: --no-deps numpy==2.3.5
           for file in test_hero_ground test_roster_reconcile; do
             python3 -B "tests/$file.py" -v
           done
@@ -51,6 +54,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $pyChoice = Get-ChildItem "$env:RUNNER_TOOL_CACHE/Python/3.12.*/x64/python.exe" | Select-Object -Last 1
+          if (!$pyChoice) { throw 'No installed Python 3.12' }
+          $env:Path = "$($pyChoice.DirectoryName);$env:PATH"
+          python -m pip install --only-binary=:all: --no-deps numpy==2.3.5
+          if ($LASTEXITCODE) {throw "Missing numerical package"}
           foreach ($name in 'test_hero_ground','test_roster_reconcile') {
             python -B "tests/$name.py" -v
             if ($LASTEXITCODE) {throw "Failed $name"}
