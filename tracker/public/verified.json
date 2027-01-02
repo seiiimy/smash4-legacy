@@ -1,7 +1,7 @@
 {
   "version": 1,
   "course": "8dae588bc320fcc62351796feb5b13d09cf0126c069cd2bbd5685100b2bd3c48",
-  "updated": "2027-01-02T01:15:42.025Z",
+  "updated": "2027-01-02T02:20:03.852Z",
   "seimyOriginalPercent": 44,
   "results": {
     "update-check": {
@@ -8347,6 +8347,46 @@
       "author": "Hero",
       "name": "Hero · Seven simulated steps dominated the correction",
       "note": "In 60 archived instrumented corrections, restore averaged 1.7569 ms and simulation averaged 49.1951 ms. Slots 8, 25 and 18 accounted for 45.9007 ms. The fastest combined time was 42.0968 ms. No qualifying timing result."
+    },
+    {
+      "id": "video-playback",
+      "at": "2027-01-02T02:19:59.852Z",
+      "source": "2d06cc672df186b9ac471f59166195717dd43c77",
+      "author": "Hero",
+      "name": "Hero · Opening frames now reach the Vulkan player",
+      "note": "#242 · The new frame stays pending until the guest swaps screens. Windows and Linux passed 2,534 CPU output checks each. Linux passed 7,737 software Vulkan checks. Playback on a physical display remains open."
+    },
+    {
+      "id": "rollback-budget",
+      "at": "2027-01-02T02:20:00.852Z",
+      "source": "3840ddc7704d5677369346490282723d46fd17d1",
+      "author": "Hero",
+      "name": "Hero · Combined simulation trial and stock rebuild",
+      "note": "#243 · The Windows synthetic guest matched 54 rows and 48 depth-seven corrections in each of three builds. No whole-game timing credit. A full-title control and trial comparison is still needed."
+    },
+    {
+      "id": "vulkan-output",
+      "at": "2027-01-02T02:20:01.852Z",
+      "source": "2fb01c2d77ab58fffc150bc77db8d8c2d25671f9",
+      "author": "Hero",
+      "name": "Hero · Four-byte Vulkan staging measured on two hosts",
+      "note": "#244 · The synthetic 1920×1088 packing median at a 16-byte offset fell from 5.0050 to 0.8276 ms on Windows and from 3.3954 to 0.4653 ms on Linux. Whole-frame performance remains unverified."
+    },
+    {
+      "id": "movement-traces",
+      "at": "2027-01-02T02:20:02.852Z",
+      "source": "c5bb7fcda35cfc92f9653cf4eb0c25695e65b03a",
+      "author": "Hero",
+      "name": "Hero · Correct takeoff velocity accumulation",
+      "note": "#245 · Both seat probes and the comparator use descending binary32 addition. Rechecking archived full-title traces preserved all 10 landing windows and 140 corrected steps. New capture and pre-acceleration timing remain open."
+    },
+    {
+      "id": "code-menu",
+      "at": "2027-01-02T02:20:03.852Z",
+      "source": "3b9a017197599262b2377909fddae373f304ea0c",
+      "author": "Hero",
+      "name": "Hero · Both saved tags supply landing timing",
+      "note": "#246 · A separate Legacy player can read both control maps, buffers and manual or automatic landing settings at launch. Tests covered reversed seats, resetting the records, invalid data and Vanilla isolation. A real menu-to-match run is pending."
     }
   ],
   "demoRevision": "cbe6b13c79693324e737cf54b4c4159622919ae7"
