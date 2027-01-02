@@ -997,8 +997,13 @@ class TagPilot(unittest.TestCase):
 
     def test_combined_movement_and_neutral_air_are_local_only(self):
         from launcher.window import LANDING
-        values = {v for v in LANDING.values() if v and v != "all"}
-        self.assertEqual(values, set(client.NEUTRAL_LANDING))
+        self.assertEqual(set(LANDING.values()), {None, "all", "tags", *client.NEUTRAL_LANDING})
+        self.assertEqual(len(LANDING), 3 + len(client.NEUTRAL_LANDING))
+        for task in ("save", "boot", "connect", "session"):
+            with self.assertRaises(Unavailable):
+                run_action(self.profile, task, self.game, (), False, tag_landing=True)
+        with self.assertRaises(Unavailable):
+            run_action(self.profile, "local", self.game, (), False, tag_landing=True, aerial_window=True)
         path = self.root / "private table.txt"
         path.write_bytes(b"local reference")
         self.player.touch()

@@ -1,0 +1,143 @@
+name: Test both saved players and the landing adapter
+"on":
+  push:
+    branches: [hero/check-offline-landing]
+permissions: {}
+jobs:
+  cpu:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang++]
+    steps:
+      - name: Test isolated public source with synthetic inputs
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          grep -m1 'model name' /proc/cpuinfo
+          grep -qw avx2 /proc/cpuinfo
+          export PYTHONDONTWRITEBYTECODE=1
+          cd "$GITHUB_WORKSPACE"
+          python3 -B tests/test_build_game.py
+          python3 -B tests/test_recomp_cache.py
+          python3 -B tests/test_player_build.py
+          python3 -B -m unittest discover -s tests/launcher
+          python3 -B tests/test_launcher_profiles.py
+          python3 -B tests/rollback/test_landing_window.py
+          clang++ -std=c++20 -O2 -ffp-contract=off -Iruntime/ppc tests/game/manual_landing.cpp -o "$RUNNER_TEMP/manual"
+          "$RUNNER_TEMP/manual"
+          clang++ -std=c++20 -O2 -ffp-contract=off -Iruntime/ppc -DS4_NEUTRAL_LANDING -fsyntax-only runtime/driver/play.cpp
+  decoder:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - name: Get the selected public revision
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch --no-tags --depth=1 origin "$env:GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne "$env:GITHUB_SHA") { throw 'Revision mismatch' }
+      - name: Stage verified compiler and synthetic guest tools in runner temp
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath $env:RUNNER_TEMP
+          function Get-VerifiedTool([string]$url, [string]$target, [string]$hash) {
+            curl.exe -fsSL --retry 2 --max-time 240 -o $target $url
+            if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $target).Hash -ne $hash) { throw "Could not verify $target" }
+          }
+          Get-VerifiedTool 'https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-win64.msi' 'llvm.msi' 'cd0b22824b56c238f1049d87d62e849469b1cc8e8101b594e1d96d66d12ddbac'
+          Get-VerifiedTool 'https://ziglang.org/download/0.14.1/zig-x86_64-windows-0.14.1.zip' 'zig.zip' '554f5378228923ffd558eac35e21af020c73789d87afeabf4bfd16f2e6feed2c'
+          $msi = Start-Process -FilePath msiexec.exe -ArgumentList @('/a', "$env:RUNNER_TEMP\llvm.msi", '/qn', "TARGETDIR=$env:RUNNER_TEMP\compiler") -WindowStyle Hidden -Wait -PassThru
+          if ($msi.ExitCode) { throw "Compiler extraction failed $($msi.ExitCode)" }
+          7z x zig.zip -ozig -bso0
+          if ($LASTEXITCODE) { throw 'Zig extraction failed' }
+          foreach ($tool in @(@('compiler','clang++.exe'), @('zig','zig.exe'))) {
+            $files = @(Get-ChildItem -LiteralPath $tool[0] -Filter $tool[1] -File -Recurse)
+            if ($files.Count -ne 1) { throw "Missing $($tool[1])" }
+            $files[0].DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          }
+      - name: Check entry from a normal x64 Windows prompt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pyChoice = Get-ChildItem "$env:RUNNER_TOOL_CACHE/Python/3.12.*/x64/python.exe" | Select-Object -Last 1
+          if (!$pyChoice) { throw 'No installed Python 3.12' }
+          $env:Path = "$($pyChoice.DirectoryName);$env:PATH"
+          & .\tools\build_game.bat --help
+          if ($LASTEXITCODE) { throw 'Standalone build entry point failed' }
+      - name: Build both native executables and verify player restore
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $tools = $env:PATH
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $env:PATH = "$tools;$env:PATH"
+          python -B -c "import tempfile,pathlib;d=pathlib.Path(tempfile.gettempdir());print('Temporary directory alias:',d != d.resolve())"
+          clang++ --version
+          zig version
+          foreach ($test in 'tests/test_launcher_profiles.py','tests/driver/test_gc_play.py','tests/driver/test_play_profiles.py') {
+            python -B $test
+            if ($LASTEXITCODE) { throw "Launcher check failed $test" }
+          }
+          python -B tests/test_player_build.py
+          if ($LASTEXITCODE) { throw 'Player selection tests failed' }
+          python -B -m unittest discover -s tests/launcher
+          if ($LASTEXITCODE) { throw 'Launcher test failed' }
+          clang++ -std=c++20 -Wall -Wextra -Werror -I runtime/ppc tests/host/audio_output.cpp -o "$env:RUNNER_TEMP/audio.exe"
+          if ($LASTEXITCODE) { throw 'Synthetic audio compile failed' }
+          & "$env:RUNNER_TEMP/audio.exe"
+          if ($LASTEXITCODE) { throw 'Memory-only audio verification failed' }
+          python -B tests/test_build_game.py
+          if ($LASTEXITCODE) { throw 'Player build selection tests failed' }
+          python -B -c "import pathlib,sys,subprocess as s;sys.path.insert(0,'tests/windows');import rollback as r;b=pathlib.Path('build/player-fixture').resolve();b.mkdir(parents=True);g=pathlib.Path('tests/driver/guest.c').resolve();a=b/'imports.S';a.write_bytes(s.check_output([sys.executable,'tests/os/imports.py',g]));r.compile_guest(b,[g,a])"
+          if ($LASTEXITCODE) { throw 'Synthetic player guest failed' }
+          Write-Host "VS $env:VSCMD_VER host $env:VSCMD_ARG_HOST_ARCH target $env:VSCMD_ARG_TGT_ARCH path length $($env:PATH.Length)"
+          & ./tests/test_build_python.ps1
+          $pyChoice = Get-ChildItem "$env:RUNNER_TOOL_CACHE/Python/3.12.*/x64/python.exe" | Select-Object -Last 1
+          if (!$pyChoice) { throw 'No 3.12 in installed tool cache' }
+          $env:Path += ";$($pyChoice.DirectoryName)"
+          $resolved = & ./tools/python312.ps1
+          if (!$resolved) { throw 'Missing interpreter' }
+          & $resolved -I -B -c "import sys;print('Interpreter',sys.version);assert sys.version_info[:2]==(3,12)"
+          if ($LASTEXITCODE) { throw 'Wrong interpreter' }
+          $dest = "private/player trial"
+          & .\tools\build_game.bat --rpx build/player-fixture/fixture.rpx --other-file --folder "$dest" --player --build-only --jobs 2
+          if ($LASTEXITCODE) {
+            Get-Content "$dest/logs/compile.txt" -ErrorAction SilentlyContinue | Select-Object -Last 30
+            throw 'Windows player failed to build'
+          }
+          $report = Get-Content "$dest/evidence/report.txt"
+          if ($report -cnotcontains 'Result: DONE' -or $report -cnotcontains 'Player executable: build/game/play.exe') { throw 'Missing player report' }
+          $player = "$dest/build/game/play.exe"
+          if (!(Test-Path "$dest/build/game/headless.exe" -PathType Leaf)) { throw 'Missing headless runner' }
+          python -B -c "from pathlib import Path;import sys;from launcher.client import Profile;b=Path(sys.argv[1]).resolve();assert Profile('vanilla',player_build=b.name).player_files()==(b/'build/game/play.exe',b/'generated/image.bin');print('Verified managed player and image')" "$dest"
+          if ($LASTEXITCODE) { throw 'Player identity failed' }
+          dumpbin.exe /dependents "$player"
+          if ($LASTEXITCODE) { throw 'Could not inspect runtime dependencies' }
+          python -B -c "import subprocess as s,sys;exe,img=sys.argv[1:];run=lambda *args:s.run([exe,'--check-startup',*args],capture_output=True,text=True,timeout=100,creationflags=s.CREATE_NO_WINDOW);bad=run(img,'--saves','forbidden');assert bad.returncode==2;ok=run(img);print(ok.stdout,ok.stderr[-300:]);assert ok.returncode==0 and 'PASS player startup, 60 ticks and seven restored ticks' in ok.stdout" "$player" "$dest/generated/image.bin"
+          if ($LASTEXITCODE -or (Test-Path forbidden)) { throw 'Player executable startup test failed' }
+          python -B tests/test_recomp_cache.py
+          if ($LASTEXITCODE) {throw 'Generation test failed'}
+          clang++ -std=c++20 -O2 -ffp-contract=off -Iruntime/ppc tests/game/manual_landing.cpp -o "$env:RUNNER_TEMP/manual.exe"
+          if ($LASTEXITCODE) {throw 'Manual test compile failed'}
+          & "$env:RUNNER_TEMP/manual.exe"
+          if ($LASTEXITCODE) {throw 'Manual landing failed'}
+          clang++ -std=c++20 -O2 -ffp-contract=off -Iruntime/ppc -DS4_NEUTRAL_LANDING -fsyntax-only runtime/driver/play.cpp
+          if ($LASTEXITCODE) {throw 'Per-seat launch compile failed'}
