@@ -22,6 +22,11 @@ def loop(step, reg=19):
     return [13 << 26 | reg << 21 | reg << 16 | (-step & 65535), 0x4080fffc]
 
 
+def cache_loop(xo, step, reg=19):
+    # The ignored instruction can mention the counter or independent registers.
+    return [31 << 26 | 8 << 16 | reg << 11 | xo << 1, loop(step, reg)[0], 0x4080fff8]
+
+
 def enabled(p, combine=False):
     return unit(p, *([combine]*7), True)
 
@@ -84,6 +89,43 @@ class GeneratorTests(unittest.TestCase):
             code = [(0, decode(0, dec)), (4, decode(4, branch ^ (1 << bit)))]
             self.assertIsNone(e._countdown_prefix(code, 0, {0}))
 
+    def test_cache_countdown(self):
+        for xo in (86, 470):
+            for step in STEPS:
+                for reg in (0, 7, 31):
+                    p = program(cache_loop(xo, step, reg))
+                    plain = unit(p, False)[0]
+                    self.assertEqual(plain, unit(program(loop(step, reg)), False)[0])
+                    for together in (False, True):
+                        cpp, report = enabled(p, together)
+                        self.assertEqual(report[5]["countdowns"], 1)
+                        self.assertIn(f"countdown_prefix<{step}>(c, c.r[{reg}]);", cpp)
+                        self.assertEqual(cpp.count("ppc::backedge(c)"), 1)
+                        self.assertEqual(cpp.split("ppc::addc", 1)[1], plain.split("ppc::addc", 1)[1])
+
+    def test_cache_refusals(self):
+        for xo in (86, 470):
+            words = cache_loop(xo, 32)
+            for field in ("entries", "switch"):
+                for offset in (4, 8):
+                    p = program(words)
+                    setattr(p, field, {0: {offset}})
+                    self.assertEqual(enabled(p)[0], unit(p, False)[0])
+            e = recomp.Emitter(program(words), fold_countdowns=True)
+            for pos, bits in ((0, (0, 21)), (1, (16, 26)), (2, range(32))):
+                for bit in bits:
+                    altered = list(words)
+                    altered[pos] ^= 1 << bit
+                    code = [(4*i, decode(4*i, word)) for i, word in enumerate(altered)]
+                    if code[0][1] is not None:
+                        self.assertIsNone(e._countdown_prefix(code, 0, {0}))
+            for step in (0,-1):
+                p = program(cache_loop(xo, step))
+                self.assertEqual(enabled(p)[0], unit(p, False)[0])
+        for xo in (54, 1014):
+            p = program(cache_loop(xo, 32))
+            self.assertEqual(enabled(p)[0], unit(p, False)[0])
+
     def test_poll_oracle(self):
         for step in STEPS:
             for edges in (0, 1, 1022, 1023, MASK-17, MASK):
@@ -108,11 +150,11 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(native_source().count("ppc::countdown_prefix<"), len(STEPS))
 
 
-def native_source():
+def native_source(cache=None):
     pieces = []
     for i, step in enumerate(STEPS):
         reg = 0 if i == 0 else 19
-        p = program(loop(step, reg))
+        p = program(loop(step, reg) if cache is None else cache_loop(cache, step, reg))
         for label, cpp in (("plain", unit(p, False)[0]), ("trial", enabled(p)[0])):
             pieces.append(cpp.replace("f_00000000", label+str(i)))
     pieces.append("struct Case { unsigned step, reg; ppc::Fn functions[2]; };")
@@ -122,11 +164,11 @@ def native_source():
     return "\n".join(pieces)
 
 
-def native():
+def native(cache=None):
     with tempfile.TemporaryDirectory() as folder:
         src = Path(folder, "loops.cpp")
         binary = Path(folder, "loops.exe" if os.name == "nt" else "loops")
-        src.write_text(native_source())
+        src.write_text(native_source(cache))
         opts = dict(cwd=folder, timeout=120, check=True, stdin=subprocess.DEVNULL)
         subprocess.run([os.environ.get("CXX", "clang++"), "-O3", "-std=c++20", "-ffp-contract=off",
                         "-fno-strict-aliasing", "-I", ROOT/"runtime/ppc", src, "-o", binary], **opts)
@@ -136,5 +178,9 @@ def native():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--native"]:
         native()
+    elif sys.argv[1:] == ["--native-cache"]:
+        for xo in (86, 470):
+            print(f"cache countdown XO {xo}", flush=True)
+            native(xo)
     else:
         unittest.main()

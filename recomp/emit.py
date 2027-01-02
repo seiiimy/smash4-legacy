@@ -180,11 +180,22 @@ class Emitter:
                 f"c.f[{load.f['fd']}])) goto L_{exit_pc:08X};")
 
     def _countdown_prefix(self, code, pos, labels):
-        # addic. rD,rD,-k ; bge cr0,.-4. Match BO, BI, AA and LK exactly.
+        # Either addic. rD,rD,-k ; bge cr0,.-4 or the same countdown with
+        # one ignored cache operation at its head. Do not fold dcbz (writes)
+        # or any instruction whose ordinary emitter has acquired effects.
+        start, first = code[pos]
+        expected = 0x4080fffc
+        if first.op in ("dcbi", "dcbf"):
+            if (first.op not in IGNORED or first.f["rd"] or first.rc
+                    or self.insn(start, first) or start + 4 in labels):
+                return None
+            pos += 1
+            expected = 0x4080fff8
         if pos + 1 >= len(code):
             return None
-        (start, dec), (pc, branch) = code[pos:pos+2]
-        if pc in labels or not branch or branch.op != "bc" or branch.raw != 0x4080fffc:
+        (_, dec), (pc, branch) = code[pos:pos+2]
+        if (not dec or dec.op != "addic_rc" or pc in labels or not branch
+                or branch.op != "bc" or branch.raw != expected):
             return None
         f = dec.f
         if f["rd"] != f["ra"] or f["simm"] >= 0 or self.p.branch_target(pc, branch.raw) != start:
@@ -360,7 +371,7 @@ class Emitter:
                 if fast:
                     # Emit every original instruction, including its poll, on refusal.
                     out.append("  " + fast)
-            if self.fold_countdowns and a in labels and i.op == "addic_rc":
+            if self.fold_countdowns and a in labels and i.op in ("addic_rc", "dcbi", "dcbf"):
                 prefix = self._countdown_prefix(code, (a - lo) // 4, labels)
                 if prefix:
                     out.append("  " + prefix)
