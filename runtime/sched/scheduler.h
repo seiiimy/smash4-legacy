@@ -81,6 +81,9 @@ uint64_t now();
 // ---- from a game thread ----
 Thread& self();
 bool on_thread();
+#if defined(S4_LOCAL_MUTEX_PAIR) && S4_LOCAL_MUTEX_PAIR
+uint32_t running_handle();  // Zero on the host. Valid only until the next scheduling point.
+#endif
 bool wait(uint32_t key, uint64_t ticks = NEVER, uint32_t owner = 0);   // false: time ran out
 void sleep(uint64_t ticks);
 void yield();                                 // lets equals on this core go first

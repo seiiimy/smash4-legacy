@@ -106,3 +106,75 @@ on Linux x86-64 with AVX and Clang 18. No game files are needed.
 Use a separate private output directory for opt-in builds. Keep this
 experiment off in release builds pending matched full-game replay,
 seven-step correction and timing checks.
+
+### Cross-unit leaf calls
+
+Use `--inline-leaves` in a separate private comparison build. The generator
+substitutes up to four ordinary accessor or integer instructions followed by
+a plain return at direct linked calls to another generated translation
+unit. It keeps the standalone functions, LR writes and return checks. Calls
+within one unit, indirect and tail branches, imported functions, alternate
+entries and nonlocal jumps keep their normal paths. The report includes
+`inline_leaf_sites`, a static count of eligible calls. This experiment
+does not enable link-time optimization or change release defaults.
+
+Run the synthetic checks on Linux with Clang or GCC. The optional timing
+fixture compiles two separate generated units plus the harness without LTO.
+The native check enables return assertions. The benchmark repeats correctness
+checks with the normal return policy before timing.
+It measures three cross-unit leaf calls per iteration, with changing inputs,
+polls, matching checksums, a warmup and nine ABBA repetitions. A ratio below
+one means the trial took less time in this workload. The compiler may also
+simplify the arithmetic and loads it can now see. This does not establish a
+title speedup. Compare code size and whole-game traces, polls, recovery
+hashes and matched seven-step timings before adopting the option.
+
+    python3 -B tests/oracle/test_inline_leaves.py -v
+    CXX=clang++-18 python3 -B tests/oracle/test_inline_leaves.py --native
+    CXX=clang++-18 python3 -B tests/oracle/test_inline_leaves.py --bench
+
+Use `--fold-countdowns` only in a separate comparison build. A recognized
+loop contains exactly an addic. with a negative immediate and identical
+source and destination followed by a relative non-linking bge on CR0
+back to that instruction. The generated helper combines nonnegative
+decrements before the next poll. It retains the original instructions
+for the poll and exit, and recomputes its prefix from the live register
+on every resume. Negative inputs and noncanonical sticky overflow retain
+scalar execution. No memory instruction or scheduler callback is removed.
+
+With this option, `countdown_sites` in the report counts recognized static
+loops. Run the source tests and separate C++20 differential as follows.
+
+    python -I -B tests/oracle/test_countdown.py -v
+    python -I -B tests/oracle/test_countdown.py --native
+
+The synthetic comparison reports callback snapshots and both timing orders
+for several loop lengths. Measure real hit counts, replay agreement and
+whole-correction timings separately before considering a default change.
+
+### Native simulation comparison
+
+Use two different names below `private` on an x86-64-v3 host. This builds
+the player, headless, rollback_trial and correction_cost without starting
+them. Use the same source revision, compiler, return checks and input files.
+
+```powershell
+py -3.12 tools/build_game.py --game "$game" --folder private/control --player --full-route-build
+py -3.12 tools/build_game.py --game "$game" --folder private/simulation-trial --simulation-trial
+py -3.12 -m launcher.client --profile vanilla --player-build simulation-trial --check-player "$game"
+```
+
+The trial combines word reversal, widened single arithmetic, cross-unit
+leaf calls, countdowns, paired-single transfers and mutex writes. The
+generation receipt includes the exact switches. A normal rebuild resets
+both native switches. Use explicit player selection with the trial.
+Neither a default launcher choice nor a direct title peer can select it.
+
+On each PC use the same independently reviewed two-player input and
+file set for both builds. Run `tests/rollback/full_route.py` with
+`--game`, `--image`, `--bin-dir`, `--script`, `--review` and a fresh
+`--out` per run. Review the plan before adding `--run`. For a short
+comparison use `--diagnostic`. Run separately in control, trial, trial,
+control order. Match every frame and all correction endpoints before
+comparing times. Retain all outliers. A startup check, synthetic timing
+or short diagnostic cannot establish full-match acceptance.
