@@ -3437,7 +3437,29 @@ void contexts() {
 }
 }  // namespace
 
-static void movie_planes() {
+// Exercise the same nonzero screen handle the player consumes without
+// needing a device, a window or an actual movie.
+struct MovieScreen final : gfx::Card {
+  unsigned copies = 0, dropped = 0;
+  bool refuse = false;
+  bool draw(const gfx::DrawPacket&, const gfx::CardDraw&) override { return false; }
+  const char* fault() const override { return "synthetic movie screen"; }
+  bool read(gfx::ColorSurface&) override { return false; }
+  bool read(gfx::DepthSurface&) override { return false; }
+  void drop(uint64_t) override {}
+  uint64_t keep_screen(gfx::ColorSurface& c, uint32_t width, uint32_t height) override {
+    ++copies;
+    if (width != 1920 || height != 1080 || c.pixels.size() != c.size() ||
+        c.pixels.front() != (copies == 1 ? 0xff000000u : 0xffffffffu) ||
+        c.pixels[width * height - 1] != (copies == 1 ? 0xffffffffu : 0xff000000u)) return 0;
+    if (refuse) return 0;
+    c.card.stale = false;
+    return 16 + copies;
+  }
+  void drop_screen(uint64_t id) override { if (id == 17 || id == 18) ++dropped; }
+};
+
+static void movie_planes(gfx::Card* device = nullptr) {
   gfx::MoviePlanes movie;
   uint32_t y[8] = {~0u, 0x27F89F09, 0x040002CF, 0x19000000};
   uint32_t uv[8] = {~0u, 0x13F84F09, 0x1C000167, y[3] + movie.bytes};
@@ -3446,7 +3468,9 @@ static void movie_planes() {
   movie.texture(y); movie.texture(uv);
   check(movie.y == y[3] && movie.uv == uv[3], "paired linear movie planes");
   {
+    MovieScreen stub;
     auto scan = std::make_unique<gfx::Scanout>();
+    scan->card = device;
     scan->keep_going = true;
     auto packet = std::make_unique<gfx::DrawPacket>();
     auto& d = packet->draw;
@@ -3463,12 +3487,34 @@ static void movie_planes() {
           "movie conversion recorded separately");
     const uint32_t copy[] = {gfx::head(gfx::TO_SCREEN, 9), 0x1A000000, 1920, 1080, 1920, 4, 851968, 0, 0x1A, 1};
     const uint32_t swap[] = {gfx::head(gfx::SWAP, 0)};
-    check(scan->submit(copy, 10) && scan->submit(swap, 1), "movie passes through the normal scanout");
+    check(scan->submit(copy, 10) && !scan->on_card(1), "movie waits for the guest swap");
+    check(scan->submit(swap, 1), "movie passes through the normal scanout");
+    check(bool(scan->on_card(1)) == bool(device), "converted movie reaches the player card path");
     const auto* image = scan->presented(1);
     check(image && image->rgba.size() == 1920 * 1080 && image->rgba.front() == 255 &&
           image->rgba.back() == 0xFFFFFFFF, "movie samples first and last pixels without padding");
+    if (!device) scan->card = &stub;
+    check(scan->submit(copy, 10) && !scan->on_card(1) && scan->submit(swap, 1) &&
+          scan->on_card(1), "repeated movie copy supplies a presentable screen");
+    const auto active = scan->on_card(1);
+    data[0] = 235;
+    data[movie.bytes - 1] = 16;
+    check(scan->draw(*packet, movie) && scan->movie_draws() == 2 && scan->approximate_draws() == 2,
+          "reuse the target for a different movie frame");
+    check(scan->submit(copy, 10) && scan->on_card(1) == active, "the prior screen remains live until swap");
+    check(scan->submit(swap, 1) && scan->on_card(1) && scan->on_card(1) != active,
+          "a fresh movie frame replaces the live screen ID");
+    if (!device) {
+      check(stub.copies == 2 && stub.dropped == 1, "release exactly the previous movie screen");
+      stub.refuse = true;
+      check(scan->submit(copy, 10) && scan->submit(swap, 1) && !scan->on_card(1) &&
+            stub.copies == 3 && stub.dropped == 2, "failed movie upload releases the prior screen");
+    }
+    const auto* next = scan->presented(1);
+    check(next && next->rgba.size() == 1920 * 1080 && next->rgba.front() == 0xffffffff &&
+          next->rgba.back() == 255, "fresh movie pixels survive readback or upload refusal");
     d.indexed = true;
-    check(scan->draw(*packet, movie) && scan->movie_draws() == 1 && scan->draws_left_out() == 1,
+    check(scan->draw(*packet, movie) && scan->movie_draws() == 2 && scan->draws_left_out() == 1,
           "unrelated indexed draw stays unsupported");
     std::copy(original.begin(), original.end(), data);
   }
@@ -3493,6 +3539,7 @@ int main(int argc, char** argv) {
     card = gfx::open_vulkan(why, true);
     if (!card) { std::printf("SKIPPED: %s\n", why.c_str()); return 3; }
     std::printf("drawing on %s\n", card->fault());
+    movie_planes(card);
   }
   set(VS + 0x0C, {1, 0xFFFFFF05}); set(VS + 0x40, {2, 3, 1}); set(VS + 0xD0, {24, PROG, 0});
   code(0, 0, 19u << 23);
