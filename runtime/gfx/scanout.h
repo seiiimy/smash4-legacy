@@ -449,8 +449,11 @@ private:
         return block("unsupported color target");
       const Surface s = from_registers(t.address, t.size, mode, format, slice);
       uint32_t width = 0, height = 0;
-      const bool over = !held(s) && covers(packet, s, unsigned(i), width, height);
-      if (!(color[i] = target(s, !over))) return block("color target layout or memory");
+      // Look up the attachment once. Only a miss needs the coverage test.
+      color[i] = held(s);
+      const bool over = !color[i] && covers(packet, s, unsigned(i), width, height);
+      if (color[i]) color[i]->used = clock_;
+      else if (!(color[i] = new_target(s, !over))) return block("color target layout or memory");
       if (over) {
         blank_.push_back(color[i]); ++covered_;
         if (width < s.pitch || height < s.rows) { color[i]->wide = width; color[i]->tall = height; }
@@ -467,10 +470,18 @@ private:
       if (!(depth = depth_target(d.address, d.size, d.info >> 15 & 15, d.info & 7, true, slice))) return block("depth target layout or memory");
       targets.depth = &depth->pixels;
     }
-    for (size_t i = 0; i < 8; ++i) for (size_t j = 0; j < i; ++j) if (color[i] && color[i] == color[j]) return block("one surface as two targets");
-    for (size_t i = 0; i < 8; ++i) if (color[i] && !color[i]->s.address) return block("color targets share memory");
+    // Check after depth allocation, which can evict aliased color memory.
+    // Track physical slots, not attachment indices, for sampler hazards.
+    static_assert(colors <= 32);
+    uint32_t attached = 0;
+    for (auto* c : color) if (c) {
+      const auto bit = uint32_t{1} << (c - colors_.data());
+      if (attached & bit) return block("one surface as two targets");
+      attached |= bit;
+    }
+    for (auto* c : color) if (c && !c->s.address) return block("color targets share memory");
     if (depth && !depth->address) return block("depth and color targets share memory");
-    if (!depth && std::none_of(color.begin(), color.end(), [](auto* c) { return c != nullptr; })) return true;   // no effect
+    if (!depth && !attached) return true;
 
     std::array<latte::Sampler::Picture, colors + depths> pictures;
     latte::Sampler::Targets ranges{};
@@ -478,7 +489,7 @@ private:
     for (size_t i = 0; i < colors_.size(); ++i) {
       const auto& c = colors_[i];
       if (!c.s.address) continue;
-      const bool drawn = std::find(color.begin(), color.end(), &c) != color.end();
+      const bool drawn = (attached & (uint32_t{1} << i)) != 0;
       pictures[i] = {c.pixels.data(), c.s.base(), c.s.pitch, c.s.rows, c.s.format, c.s.mode, i + 1};
       ranges[i] = {c.s.address, c.s.bytes(), drawn ? nullptr : &pictures[i], !c.dirty && !drawn};
     }
@@ -840,7 +851,10 @@ private:
   }
   // The surface as a target. Its old contents are read unless they are about to be replaced.
   Color* target(const Surface& s, bool contents = true) {
-    for (auto& c : colors_) if (c.s == s) { c.used = clock_; return &c; }
+    if (auto* c = held(s)) { c->used = clock_; return c; }
+    return new_target(s, contents);
+  }
+  Color* new_target(const Surface& s, bool contents) {
     if (!sensible(s) || !release(s.address, s.bytes())) return nullptr;
     Color* slot = nullptr;
     for (auto& c : colors_) if (!c.s.address) slot = &c;

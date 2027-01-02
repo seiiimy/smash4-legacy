@@ -138,6 +138,26 @@ def samples(folder, name):
     return paths
 
 
+def color_difference(left, right):
+    """Summarize top-down BMP color changes independently of padding/alpha."""
+    w, h, pixels = left
+    if (w, h) != right[:2]:
+        raise ValueError("different display dimensions")
+    other = right[2]
+    if pixels == other:
+        return None
+    first, count, peak = None, 0, 0
+    for offset in range(0, len(pixels), 4):
+        if pixels[offset:offset + 3] == other[offset:offset + 3]:
+            continue
+        if first is None:
+            first = (offset // 4 % w, offset // 4 // w)
+        count += 1
+        for c in range(offset, offset + 3):
+            peak = max(peak, abs(pixels[c] - other[c]))
+    return (first, count, peak) if count else None
+
+
 def compare(a, b):
     for key in SAME_ROUTE:
         if a.log.header[key] != b.log.header[key]:
@@ -157,6 +177,13 @@ def compare(a, b):
         sample_frames = left.keys()
         changes = [f for f in sorted(left) if read_picture(left[f]) != read_picture(right[f])]
         print(f"{name} differing captures {len(changes)}/{len(left)}, first {next(iter(changes), None)}")
+        for f in changes:
+            delta = color_difference(read_picture(left[f]), read_picture(right[f]))
+            if delta:
+                xy, count, peak = delta
+                print(f"{name} first RGB difference at frame {f}, pixel {xy}, "
+                      f"{count} pixels, max channel delta {peak}")
+                break
         same &= not changes
     return same
 

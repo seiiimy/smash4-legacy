@@ -17,6 +17,16 @@ class Swaps(unittest.TestCase):
     summary = ["DRAWN 2 of 3 draws,", "APPROXIMATE 1 draws with a fallback",
                "25421 frames in 400.0 s, 25138 pictures asked for"]
 
+    def test_color_difference(self):
+        base = (2, 2, bytes(16))
+        data = bytearray(16)
+        data[3] = 255
+        self.assertIsNone(route.color_difference(base, (2, 2, bytes(data))))
+        data[9], data[10], data[12] = 1, 5, 2
+        self.assertEqual(route.color_difference(base, (2, 2, bytes(data))), ((0, 1), 2, 5))
+        with self.assertRaises(ValueError):
+            route.color_difference(base, (1, 4, bytes(data)))
+
     def test_request_shortfall(self):
         screens = {2628: {"swaps": 0}, 23240: {"swaps": 1}, 23241: {"swaps": 0}}
         self.assertIsNone(route.first_unserved({2628: 0, 23240: 1}, screens))
