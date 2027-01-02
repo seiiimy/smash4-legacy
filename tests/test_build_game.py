@@ -4,6 +4,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 import contextlib
 import hashlib
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -31,8 +32,11 @@ class OwnerBuild(unittest.TestCase):
         self.omit = None
         self.pending = Mock()
         self.revision = "a" * 40
+        self.status = ""
 
     def command(self, argv, log, **kwargs):
+        if getattr(self, "expect_pending", False):
+            self.assertEqual(self.receipt(), {"pending": True})
         self.commands.append(argv)
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("fixture", "ascii")
@@ -41,6 +45,11 @@ class OwnerBuild(unittest.TestCase):
             (Path(kwargs["cwd"]) / argv[-1]).write_bytes(b"test update")
         elif argv[1] == "--build" and argv[2].name in ("game","peers"):
             argv[2].mkdir(parents=True, exist_ok=True)
+            if "-DS4_NEUTRAL_LANDING=ON" in self.commands[-2]:
+                overlay = argv[2] / "neutralpilot"
+                overlay.mkdir(exist_ok=True)
+                for name in build.prepare_landing.PINS:
+                    (overlay / name).write_bytes(b"stale" if self.omit == "adapter" else b"checked")
             for name in argv[argv.index("--target") + 1:argv.index("--")]:
                 if name != self.omit:
                     folder = argv[2]
@@ -52,16 +61,24 @@ class OwnerBuild(unittest.TestCase):
 
     def generate(self, rpx, gen, log, jobs, report, force):
         gen.mkdir(exist_ok=True)
+        if hasattr(self, "landing"):
+            names = list(build.prepare_landing.PINS)
+            if self.omit == "source":
+                names.pop()
+            (gen / "sources.txt").write_text("\n".join(names), "ascii")
+            for name in names:
+                (gen / name).write_bytes(b"synthetic")
         (gen / "image.bin").write_bytes(b"" if self.omit == "image" else b"image")
         report["Recompiler"] = "fixture"
         return {"files": 1}, self.pending
 
     def invoke(self, *args):
-        argv = ["build_game.py", "--folder", str(self.out), "--game", str(self.title), "--jobs", "2", *args]
+        folder = [] if self.out is None else ["--folder", str(self.out)]
+        argv = ["build_game.py", *folder, "--game", str(self.title), "--jobs", "2", *args]
         with contextlib.ExitStack() as stack:
             for change in (patch.object(sys, "argv", argv), patch.object(build, "NEEDS_GB", 0),
                            patch.object(build, "run", self.command), patch.object(build, "generate", self.generate),
-                           patch.object(build, "git", side_effect=[self.revision, ""]),
+                           patch.object(build, "git", side_effect=[self.revision, self.status]),
                            patch.object(build.shutil, "which", return_value="tool"),
                            patch.object(build.check_smash4_dump, "KNOWN", hashlib.sha1(b"test update").hexdigest()),
                            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
@@ -94,6 +111,94 @@ class OwnerBuild(unittest.TestCase):
         self.assertIn("Player executable: build/game/play" + build.EXE + "\n", report)
         self.assertIn("Result: DONE", report)
         self.pending.publish.assert_called_once()
+
+    def landing_fixture(self):
+        self.enterContext(patch.object(build, "ROOT", self.title.parent))
+        self.enterContext(patch.object(build.subprocess, "run", return_value=Mock(returncode=0)))
+        self.out = build.ROOT / "private/landing-player"
+        self.landing = self.enterContext(patch.object(build.prepare_landing, "instrument", return_value=b"checked"))
+
+    def receipt(self):
+        return json.loads((build.ROOT / "private/landing-player/build/.s4-player-v1").read_bytes())
+
+    def test_landing_player_is_an_explicit_standalone_build(self):
+        self.landing_fixture()
+        self.out = None
+        self.expect_pending = True
+        self.assertEqual(self.invoke("--landing-player"), 0)
+        config, link = self.commands[-2:]
+        self.assertEqual(config[4], build.ROOT / "private/landing-player/build/game")
+        for flag in ("-DS4_NEUTRAL_LANDING=ON", "-DS4_CHECK_RETURNS=ON", "-DS4_SOURCE_SLOTS=OFF",
+                     "-DS4_BOOT_BUILD=OFF", "-DS4_LOCAL_FRAME_STEP=OFF", "-DS4_LOCAL_JUMP_TIMINGS="):
+            self.assertIn(flag, config)
+        self.assertEqual(link[-6:], ["--target", "headless", "play", "--", "-k", "0"])
+        self.assertEqual(self.receipt(), {"layout": "game", "landing_player": True,
+                         "image": hashlib.sha256(b"image").hexdigest(),
+                         "player": hashlib.sha256(b"runner").hexdigest()})
+        self.assertEqual({c.args[0] for c in self.landing.call_args_list}, {"code_0002.cpp", "code_0524.cpp"})
+
+    def test_landing_player_rejects_incompatible_requests(self):
+        self.landing_fixture()
+        for flags in (["--simulation-trial"], ["--peer-deps", str(self.deps)], ["--full-route-build"],
+                      ["--rpx", str(self.title)], ["--clean"], ["--script", str(self.title)], ["--fast"],
+                      ["--boot-build"], ["--other-file"], ["--source-slots"], ["--local-hot-units"],
+                      ["--local-step-math"], ["--local-single-transfer"]):
+            with self.subTest(flags=flags), self.assertRaises(SystemExit):
+                self.invoke("--landing-player", *flags)
+        for name in ("outside", "private", "private/full", "private/x/y", "private/launcher", "private/bad.name",
+                     "private/simulation-trial"):
+            self.out = build.ROOT / name
+            with self.subTest(name=name), self.assertRaises(SystemExit):
+                self.invoke("--landing-player")
+        self.out = build.ROOT / "private/alternate"
+        for path in ("build/peers", "build/.s4-player-trial-v1"):
+            item = self.out / path
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.touch()
+            with self.assertRaises(SystemExit):
+                self.invoke("--landing-player")
+            item.unlink()
+        with self.assertRaisesRegex(build.Failed, "owned player"):
+            self.invoke("--landing-player")
+        self.assertEqual(self.commands, [])
+
+    def test_landing_player_checks_revision_and_units(self):
+        self.landing_fixture()
+        for self.revision, self.status in (("", ""), ("a"*40, "M tracked.py")):
+            with self.assertRaisesRegex(build.Failed, "clean, known revision"):
+                self.invoke("--landing-player")
+        self.assertEqual(self.commands, [])
+        self.revision, self.status = "a"*40, ""
+        self.landing.side_effect = ValueError("pin mismatch")
+        with self.assertRaisesRegex(build.Failed, "pin mismatch"):
+            self.invoke("--landing-player")
+        self.landing.side_effect = None
+        for self.omit in ("source", "adapter", "image"):
+            with self.subTest(omit=self.omit), self.assertRaises(build.Failed):
+                self.invoke("--landing-player")
+            self.assertEqual(self.receipt(), {"pending": True})
+        self.pending.publish.assert_not_called()
+
+    def test_landing_receipt_retired_before_unrelated_and_failed_builds(self):
+        self.landing_fixture()
+        self.expect_pending = True
+        for flags in (["--build-only"], ["--player", "--build-only"],
+                      ["--full-route-build", "--peer-deps", str(self.deps)]):
+            self.invoke("--landing-player")
+            self.assertTrue(self.receipt()["landing_player"])
+            self.invoke(*flags)
+            self.assertIn("-DS4_NEUTRAL_LANDING=OFF", self.commands[-2])
+            self.assertNotIn("landing_player", self.receipt())
+            if "--player" not in flags:
+                self.assertEqual(self.receipt(), {"pending": True})
+
+    def test_landing_receipt_retired_before_failed_rebuild(self):
+        self.landing_fixture()
+        self.invoke("--landing-player")
+        self.omit = "adapter"
+        with self.assertRaisesRegex(build.Failed, "stale landing adapter"):
+            self.invoke("--landing-player")
+        self.assertEqual(self.receipt(), {"pending": True})
 
     def test_peer_player_uses_the_shared_driver(self):
         self.assertEqual(self.invoke("--player", "--full-route-build", "--peer-deps", str(self.deps)), 0)
