@@ -13,6 +13,7 @@
 #include "../../third_party/vulkan/vulkan_core.h"
 #include "vulkan_draw.h"
 #include "pipeline_file.h"
+#include "pixel_upload.h"
 #include "latte_raster.h"
 #include "latte_spirv.h"
 #include "lines.h"
@@ -1998,7 +1999,7 @@ private:
       if (!room(c.pixels.size() * each)) return nullptr;
       auto* p = into(c.pixels.size() * each, at);
       if (stand_in) for (size_t k = 0; k < c.pixels.size(); ++k) { const uint64_t v = to_stand_in(c.s.format, c.pixels[k]); std::memcpy(p + k * 8, &v, 8); }
-      else for (size_t k = 0; k < c.pixels.size(); ++k) std::memcpy(p + k * each, &c.pixels[k], each);
+      else pack_color_upload(p, c.pixels.data(), c.pixels.size(), each);
       copy_in(*i, at, 0, 0, VK_IMAGE_ASPECT_COLOR_BIT, i->width, i->height);
       // A screen reused after a reduced scene now holds the full movie.
       if (c.movie) i->reduced_scene = false;
