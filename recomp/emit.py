@@ -118,7 +118,7 @@ class Emitter:
     def __init__(self, program, *, widened_single=False, multi_transfer=False, batch_reverse=False,
                  adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False,
                  inline_leaves=False, local_indices=(), fold_countdowns=False, paired_math=False,
-                 store_groups=False, inline_transfers=False):
+                 store_groups=False, inline_transfers=False, scalar_mac=False):
         self.p = program
         self.paired_math = paired_math
         self.math_sites = 0
@@ -145,6 +145,8 @@ class Emitter:
         self.countdown_sites = 0
         self.wide = set()
         self.uses_wide_mac = False
+        self.scalar_mac = scalar_mac
+        self.scalar_sites = self.scalar_wide_sites = 0
         self.used = set()        # functions named in the current file
         self.used_imports = set()
         self.float_records = 0   # fadd. and friends: they read status bits we do not track
@@ -626,6 +628,14 @@ class Emitter:
         if op[0] == "f" and op.rstrip("s")[1:] in MADD:
             one = op.endswith("s")
             fn, neg = MADD[op.rstrip("s")[1:]]
+            if one and self.scalar_mac:
+                # Read the factor proof before replacing either destination lane.
+                # Only fc.ps0 participates in the scalar instruction.
+                known = k in self.wide
+                self.scalar_sites += 1
+                self.scalar_wide_sites += int(known)
+                flags = ", ".join(str(v).lower() for v in (fn == "ppc::msub", bool(neg), known))
+                return both(f"ppc::scalar_mac<{flags}>(c, {A0}, {C0}, {B0})")
             x = mac(fn, one, A0, C0, B0)
             x = "%s(%s)" % (neg, x) if neg else x
             return both(x) if one else "%s = %s;" % (D0, x)

@@ -24,6 +24,18 @@ S4_HOT void local_pair_load(Context& c, uint8_t* m, uint32_t ea, uint32_t r, uin
       std::memcpy(&c.f[r], &widened, sizeof widened);
       return;
     }
+    // Expand special lanes as integer fields. Zero them before converting
+    // any regular neighbor so a signaling payload can never be quieted.
+    const auto finite = _mm_cvtps_pd(_mm_castsi128_ps(_mm_andnot_si128(special, lanes)));
+    const auto bits = _mm_cvtepu32_epi64(_mm_and_si128(special, lanes));
+    const auto mask = _mm_cvtepi32_epi64(special);
+    const auto top = _mm_slli_epi64(_mm_and_si128(bits, _mm_set1_epi64x(0xc0000000LL)), 32);
+    const auto frac = _mm_slli_epi64(_mm_and_si128(bits, _mm_set1_epi64x(0x3fffffff)), 29);
+    const auto fill = _mm_and_si128(mask, _mm_set1_epi64x(0x3800000000000000LL));
+    const auto expanded = _mm_or_si128(_mm_or_si128(top, frac), fill);
+    const auto pair = _mm_or_si128(_mm_castpd_si128(finite), expanded);
+    std::memcpy(&c.f[r], &pair, sizeof pair);
+    return;
   }
 #endif
   psq_load(c,m,ea,r,w,i);

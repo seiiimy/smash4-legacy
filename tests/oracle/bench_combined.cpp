@@ -25,6 +25,8 @@ using namespace ppc;
 constexpr Fn programs[][2]={{control0,candidate0},{control1,candidate1},{control2,candidate2}};
 constexpr unsigned pages=13, page=1u<<PAGE_SHIFT, loops=1031, steps=7;
 constexpr unsigned input=3, coefficient=5*page+9, output=7*page-3;
+// Both placements use the same descriptor store. The first overlaps
+// the coefficients and can feed NaNs back into subsequent iterations.
 constexpr unsigned separate=5*page+64;
 static unsigned table=coefficient;
 static_assert(input+16*loops < coefficient && output+16*loops < (pages-1)*page);

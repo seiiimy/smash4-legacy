@@ -272,7 +272,7 @@ def program(args, folder, common, report):
 
 
 TRIAL_FLAGS = ("--batch-reverse", "--widened-single", "--inline-leaves", "--fold-countdowns",
-               "--paired-math", "--inline-transfers", "--store-groups")
+               "--paired-math", "--inline-transfers", "--store-groups", "--scalar-mac")
 
 
 def generation_matches(facts, trial):
@@ -290,10 +290,12 @@ def generation_matches(facts, trial):
         if type(value) is not int or value:
             return False
     for key in ("inline_leaf_sites", "countdown_sites", "paired_math_sites", "inline_transfer_sites",
-                "store_runs", "grouped_stores"):
+                "store_runs", "grouped_stores", "scalar_mac_sites", "scalar_mac_wide_sites"):
         sites = facts.get(key, None if trial else 0)
         if type(sites) is not int or sites < 0 or (not trial and sites):
             return False
+    if facts.get("scalar_mac_wide_sites", 0) > facts.get("scalar_mac_sites", 0):
+        return False
     runs = facts.get("store_runs", 0)
     return 2 * runs <= facts.get("grouped_stores", 0) <= 8 * runs
 
@@ -516,6 +518,8 @@ def main():
             report["Countdown sites"] = facts["countdown_sites"]
             report["Paired math sites"] = facts["paired_math_sites"]
             report["Inline transfer sites"] = facts["inline_transfer_sites"]
+            report["Scalar fused sites"] = facts["scalar_mac_sites"]
+            report["Widened scalar fused sites"] = facts["scalar_mac_wide_sites"]
             report["Store runs"] = facts["store_runs"]
             report["Grouped stores"] = facts["grouped_stores"]
         for k in ("functions", "instructions", "files"):

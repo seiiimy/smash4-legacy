@@ -25,13 +25,14 @@ S4_HOT void paired_math(Context& c, FPR& dst, const FPR& a, const FPR& b, const 
         return v;
     };
     const auto x = read(a);
-    __m128d result;
+    __m128d result, source = _mm_setzero_pd(), factor = _mm_setzero_pd();
     if constexpr (Op == PairMath::Add) result = _mm_add_pd(x, read(b));
     else if constexpr (Op == PairMath::Sub) result = _mm_sub_pd(x, read(b));
     else {
-        auto factor = read(k);
+        factor = read(k);
         if constexpr (Lane == 0) factor = _mm_unpacklo_pd(factor, factor);
         if constexpr (Lane == 1) factor = _mm_unpackhi_pd(factor, factor);
+        source = factor;
         if constexpr (!Wide) {
             // f25 rounds normal binary64 by adding the guard bit then
             // discarding 28 bits. For subnormals the cut moves with the
@@ -49,27 +50,37 @@ S4_HOT void paired_math(Context& c, FPR& dst, const FPR& a, const FPR& b, const 
         else result = _mm_fmadd_pd(x, factor, read(b));
     }
     {
-        // Preserve the guest's NaN argument order and halfway correction.
-        // A rounded NaN factor can wrap into a finite value. On fused
-        // operations the existing scalar model also tests the rounded result.
-        auto exceptional = _mm_cmpunord_pd(result, result);
+        // A genuine halfway result still needs the exact residual.
         if constexpr (fused) {
             auto low = _mm_and_si128(_mm_castpd_si128(result), _mm_set1_epi64x(0x1fffffff));
             auto tie = _mm_cmpeq_epi64(low, _mm_set1_epi64x(0x10000000));
-            exceptional = _mm_or_pd(exceptional, _mm_castsi128_pd(tie));
+            if (!S4_LIKELY(_mm_testz_si128(tie, tie))) goto scalar;
         }
-        if (S4_LIKELY(!_mm_movemask_pd(exceptional))) {
-            const auto sign = _mm_set1_pd(-0.0);
-            if (c.fpscr & FPSCR_NI) {
-                const auto magnitude = _mm_andnot_pd(sign, result);
-                auto small = _mm_cmplt_pd(magnitude, _mm_set1_pd(0x1p-126));
-                result = _mm_andnot_pd(_mm_andnot_pd(sign, small), result);
-            }
-            result = _mm_cvtps_pd(_mm_cvtpd_ps(result));
-            if constexpr (negate) result = _mm_xor_pd(result, sign);
-            std::memcpy(&dst, &result, sizeof result);
-            return;
+        // Guest NaN priority is A, B, C, then the positive default.
+        // Fix only the affected lanes. Multiplication selects the rounded
+        // factor, whereas fused operations preserve its original payload.
+        const auto nan = _mm_cmpunord_pd(result, result);
+        if (!S4_LIKELY(!_mm_movemask_pd(nan))) {
+            const auto pick = [](__m128d operand, __m128d fallback) {
+                return _mm_blendv_pd(fallback, operand, _mm_cmpunord_pd(operand, operand));
+            };
+            auto payload = _mm_set1_pd(DEFAULT_NAN);
+            if constexpr (!simple) payload = pick(fused ? source : factor, payload);
+            if constexpr (Op != PairMath::Mul) payload = pick(read(b), payload);
+            payload = pick(x, payload);
+            const auto quiet_bit = _mm_castsi128_pd(_mm_set1_epi64x(0x0008000000000000LL));
+            result = _mm_blendv_pd(result, _mm_or_pd(payload, quiet_bit), nan);
         }
+        const auto sign = _mm_set1_pd(-0.0);
+        if (c.fpscr & FPSCR_NI) {
+            const auto magnitude = _mm_andnot_pd(sign, result);
+            auto small = _mm_cmp_pd(magnitude, _mm_set1_pd(0x1p-126), _CMP_LT_OQ);
+            result = _mm_andnot_pd(_mm_andnot_pd(sign, small), result);
+        }
+        result = _mm_cvtps_pd(_mm_cvtpd_ps(result));
+        if constexpr (negate) result = _mm_xor_pd(result, _mm_andnot_pd(nan, sign));
+        std::memcpy(&dst, &result, sizeof result);
+        return;
     }
 scalar:
 #endif
