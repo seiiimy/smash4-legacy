@@ -13,7 +13,8 @@ Pads are stored as the eight bytes that already go over the network, so record t
 | X | Save the previous game, if autosave did not, and every autosave that failed |
 | B | Leave |
 
-- **Autosave** saves each game as it ends. Without it the last game is kept until the next one ends.
+- **Autosave** saves each game as it ends. Switching it off affects future games. Any failed autosaves
+  still wait for a retry. In manual mode only the most recent manual game is kept.
 - **An autosave that fails is not replaced by the next game.** It waits in memory, and every later save takes it along, in the
   order of the games. Friendlies with a rotation wait for it before the next game. Everything else goes on, a tournament set
   too, and the results, the main menu and the replay list say how many are not saved. Up to 64 MB wait, which is over a hundred
