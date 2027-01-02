@@ -1,0 +1,56 @@
+name: Rematch recovery
+"on":
+  push:
+    branches: [hero/verify-rematch-371]
+permissions: {}
+jobs:
+  test:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ${{ matrix.suite == 'arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [host, menus, retry]
+    steps:
+      - name: Fetch only the public source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          ref=3dc2d0f890b8551dfb7d18f5ebf4edcc87598cdd
+          git fetch -q --depth=1 --no-tags origin "$ref"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$ref"
+          git log -1 --format=%H
+      - name: Run isolated synthetic tests
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          export TMPDIR="$d"
+          export PYTHONDONTWRITEBYTECODE=1
+          case "$SUITE" in
+            menus)
+              python3 -B tests/presentation/run.py
+              ;;
+            host)
+              git init -q "$d/mono"
+              git -C "$d/mono" fetch -q --no-tags --depth=1 https://github.com/LoupVaillant/Monocypher.git ab2b16dd619ad5f6979a4fbe69cfa324a6fcc35f
+              git -C "$d/mono" checkout -q --detach FETCH_HEAD
+              m="$d/mono/src"
+              clang -c "$m/monocypher.c" -o "$d/mono.o"
+              clang++ -std=c++20 -Wall -Wextra -Werror -I runtime/ppc -I "$m" tests/host/menu_bridge.cpp net/session_types.cpp "$d/mono.o" -o "$d/bridge"
+              "$d/bridge"
+              ;;
+            retry)
+              clang++ -std=c++20 -Wall -Wextra -Werror -I runtime/ppc tests/presentation/menus.cpp -o "$d/menu"
+              "$d/menu"
+              python3 -B tests/test_no_game_files.py
+              ;;
+          esac
