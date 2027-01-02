@@ -272,7 +272,8 @@ def program(args, folder, common, report):
 
 
 TRIAL_FLAGS = ("--batch-reverse", "--widened-single", "--inline-leaves", "--fold-countdowns",
-               "--paired-math", "--inline-transfers", "--store-groups", "--scalar-mac", "--single-copy")
+               "--paired-math", "--inline-transfers", "--store-groups", "--scalar-mac", "--single-copy",
+               "--indexed-singles")
 
 
 def generation_matches(facts, trial):
@@ -290,7 +291,8 @@ def generation_matches(facts, trial):
         if type(value) is not int or value:
             return False
     for key in ("inline_leaf_sites", "countdown_sites", "paired_math_sites", "inline_transfer_sites",
-                "store_runs", "grouped_stores", "scalar_mac_sites", "scalar_mac_wide_sites", "single_copy_sites"):
+                "store_runs", "grouped_stores", "scalar_mac_sites", "scalar_mac_wide_sites", "single_copy_sites",
+                "indexed_single_pairs"):
         sites = facts.get(key, None if trial else 0)
         if type(sites) is not int or sites < 0 or (not trial and sites):
             return False
@@ -519,6 +521,7 @@ def main():
             report["Paired math sites"] = facts["paired_math_sites"]
             report["Inline transfer sites"] = facts["inline_transfer_sites"]
             report["Single copy sites"] = facts["single_copy_sites"]
+            report["Indexed load pairs"] = facts["indexed_single_pairs"]
             report["Scalar fused sites"] = facts["scalar_mac_sites"]
             report["Widened scalar fused sites"] = facts["scalar_mac_wide_sites"]
             report["Store runs"] = facts["store_runs"]

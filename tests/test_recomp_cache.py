@@ -73,6 +73,8 @@ class CacheTests(unittest.TestCase):
                 facts.update(inline_transfers=True, inline_transfer_sites=5)
             if "--single-copy" in args:
                 facts.update(single_copy=True, single_copy_sites=3)
+            if "--indexed-singles" in args:
+                facts.update(indexed_singles=True, indexed_single_pairs=2)
             if "--scalar-mac" in args:
                 facts.update(scalar_mac=True, scalar_mac_sites=7, scalar_mac_wide_sites=2)
             if "--store-groups" in args:
@@ -102,7 +104,7 @@ class CacheTests(unittest.TestCase):
 
     def test_simulation_trial_identity_and_targets(self):
         switches = ["--batch-reverse", "--widened-single", "--inline-leaves", "--fold-countdowns",
-                    "--paired-math", "--inline-transfers", "--store-groups", "--scalar-mac", "--single-copy"]
+                    "--paired-math", "--inline-transfers", "--store-groups", "--scalar-mac", "--single-copy", "--indexed-singles"]
         player = self.work / "build/.s4-player-v1"
         markers = {}
         for trial, fresh in [(False, True), (True, True), (True, False), (False, True), (False, False)]:
@@ -157,7 +159,9 @@ class CacheTests(unittest.TestCase):
                       {"store_groups": False}, {"store_runs": True},
                       {"grouped_stores": 3}, {"grouped_stores": 17}, {"scalar_mac": False},
                       {"scalar_mac_sites": True}, {"scalar_mac_wide_sites": 8},
-                      {"single_copy": False}, {"single_copy_sites": -1}):
+                      {"single_copy": False}, {"single_copy_sites": -1},
+                      {"indexed_singles": False}, {"indexed_single_pairs": -1},
+                      {"indexed_single_pairs": True}):
             with self.subTest(facts=facts):
                 self.extra_facts = facts
                 with self.assertRaisesRegex(build.Failed, "simulation options"):

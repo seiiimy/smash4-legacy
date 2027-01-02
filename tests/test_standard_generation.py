@@ -8,11 +8,11 @@ import unittest
 GUARD = Path(__file__).parent / "session/standard_generation.cmake"
 FLAGS = ("batch_reverse", "widened_single", "inline_leaves", "fold_countdowns",
          "multi_transfer", "paired_products", "adjacent_psq_stores", "adjacent_psq_loads",
-         "paired_math", "inline_transfers", "store_groups", "scalar_mac", "single_copy")
+         "paired_math", "inline_transfers", "store_groups", "scalar_mac", "single_copy", "indexed_singles")
 COUNTS = ("inline_leaf_sites", "countdown_sites", "paired_product_sites",
           "adjacent_psq_store_sites", "adjacent_psq_load_sites", "paired_math_sites",
           "inline_transfer_sites", "store_runs", "grouped_stores",
-          "scalar_mac_sites", "scalar_mac_wide_sites", "single_copy_sites")
+          "scalar_mac_sites", "scalar_mac_wide_sites", "single_copy_sites", "indexed_single_pairs")
 
 
 class PeerGeneration(unittest.TestCase):
