@@ -91,6 +91,7 @@ struct Case {
     uint32_t request;
     int alignment;
     bool nearest;
+    bool tail = false;
 };
 Ram layout(Case spec, std::vector<uint32_t>& nodes) {
     Ram ram(bytes,0xa5);
@@ -100,7 +101,7 @@ Ram layout(Case spec, std::vector<uint32_t>& nodes) {
     nodes.clear();
     uint32_t used=base+0x54;
     for (unsigned i=0;i<spec.holes;++i) {
-        uint32_t room=(i==spec.big || (spec.nearest && i+1==spec.holes)) ? 768 : 16+4*(rng()%16);
+        uint32_t room=(i==spec.big || ((spec.nearest || spec.tail) && i+1==spec.holes)) ? 768 : 16+4*(rng()%16);
         const uint32_t gap=60+4*(rng()%192);
         uint32_t hole=os::heap_alloc(cpu,base,room,4);
         REQUIRE(hole==used+20);
@@ -222,12 +223,14 @@ int main(int argc,char** argv) {
     differential();
     if (argc==1) return 0;
     if (argc!=2 || std::strcmp(argv[1],"--bench")) return 2;
-    for (Case x:std::array<Case,12>{{
+    for (Case x:std::array<Case,15>{{
         {"early",count,0,128,4,false},{"short",96,80,128,4,false},
         {"no-fit",count,count,4096,4,false},{"reverse-no-fit",count,count,4096,-4,false},
         {"late",count,count-1,128,32,false},{"reverse-late",count,0,128,-32,false},
         {"quarter",count,count/4,128,4,false},{"three-quarter",count,3*count/4,128,4,false},
         {"upper",count,count*7/8,128,4,false},{"low",count,count/16,128,4,false},
+        {"mid-end",count,count/2,128,4,false,true},{"late-end",count,3*count/4,128,4,false,true},
+        {"upper-end",count,count*7/8,128,4,false,true},
         {"middle",count,count/2,128,4,false},{"nearest",count,count/3,4,4,true}
     }}) measure(x);
 }

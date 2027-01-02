@@ -186,7 +186,10 @@ static void ordered_walk(uint32_t heap, uint32_t size, const uint32_t& best_size
   b = scan_word(b + next);
   if (b && b <= ppc::RAM_SIZE - 16 && heap <= ppc::RAM_SIZE - H_FREE - 8) {
     uint32_t far = rd32(heap + H_FREE + (Back ? 0 : 4));
-    if (far && far <= ppc::RAM_SIZE - 16 && (Back ? b > far : far > b)) {
+    // A request as large as the list's address span cannot fit
+    // between distinct holes. Keep the original probe sequence there.
+    if (far && far <= ppc::RAM_SIZE - 16 &&
+        (Back ? b > far && b - far > size : far > b && far - b > size)) {
       // Prefer the single dependency chain for early fits. Start the
       // opposite walk only for the second half of the address interval.
       // A fragmented or unordered list can change the amount of work,
