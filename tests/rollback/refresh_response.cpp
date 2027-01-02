@@ -19,7 +19,7 @@ using Clock = std::chrono::steady_clock;
 using Ns = std::chrono::nanoseconds;
 using Log = gfx::PresentLog;
 constexpr unsigned depth = 7;
-constexpr unsigned pulse = 1;
+constexpr unsigned pulse = 1, interrupt = 4;
 static_assert(driver::PLAYERS == 2);
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "refresh response line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 
@@ -55,7 +55,7 @@ enum class Fault { None, LateInput, LatePresent, Busy, Repeat, Stale };
 struct Trial {
   std::array<driver::Hashes,depth> hashes{};
   std::array<float,depth> positions{};
-  unsigned extras = 0;
+  unsigned extras = 0, extra_ticks = 0;
   unsigned response = depth;
   Ns offset{};
 };
@@ -63,7 +63,13 @@ struct Trial {
 // One optional midpoint on settled input only. Changed-input ticks must
 // show the newly confirmed endpoint immediately, even at high refresh.
 // The simulated window may decline slots. Do not stretch the guest step.
-Trial replay(uint64_t first, unsigned mask, unsigned hz, Fault fault = Fault::None) {
+Trial replay(uint64_t first, unsigned mask, unsigned hz, Fault fault = Fault::None,
+             const Trial* omitted = nullptr) {
+  // For an interruption, replay the same moving branch with an additional
+  // impulse on the other seat. Compare to the unmodified branch at each tick.
+  const unsigned target = omitted ? interrupt : pulse;
+  const unsigned apply = target + unsigned(fault == Fault::LateInput);
+  CHECK(!omitted || mask == 1 || mask == 2);
   CHECK(driver::restore(first) && driver::frame() == first);
   driver::DisplayClock cadence(hz);
   play::PadSlots<4> ports;
@@ -74,12 +80,14 @@ Trial replay(uint64_t first, unsigned mask, unsigned hz, Fault fault = Fault::No
   Trial trial;
   Ns elapsed{};
   float previous = 0;
+  std::array<float,2> last_sticks{};
   unsigned calls[2]{};
   uint64_t serial = 0;
   for (unsigned t = 0; t < depth; ++t) {
     const auto window = cadence.advance();
     CHECK(hz ? window.count >= 2 : !window.count);
-    const auto supplied = action(mask, fault == Fault::LateInput ? (t ? t-1 : depth) : t);
+    auto supplied = action(mask, omitted ? t : (t == apply ? pulse : depth));
+    if (omitted && t == apply) supplied = action(3u ^ mask, pulse);
     play::InputTiming::Frame markers;
     const auto pads = ports.poll(true, Clock::now(), [&](unsigned port, os::Pad& pad) {
       if (port != 1 && port != 3) return false;
@@ -92,6 +100,9 @@ Trial replay(uint64_t first, unsigned mask, unsigned hz, Fault fault = Fault::No
       CHECK(markers.reads[s] && markers.reads[s]->port == unsigned(1 + s*2));
       CHECK(calls[s] == t+1 && pads.player[s].left_x == supplied.player[s].left_x);
     }
+    const std::array<float,2> sticks{pads.player[0].left_x, pads.player[1].left_x};
+    const bool changed = sticks != last_sticks;
+    last_sticks = sticks;
     const auto before = driver::pictures();
     draw = {};
     const auto begin = Clock::now();
@@ -112,6 +123,9 @@ Trial replay(uint64_t first, unsigned mask, unsigned hz, Fault fault = Fault::No
       const float x = mid[0].position[0];
       CHECK(x > std::min(previous,draw.x) && x < std::max(previous,draw.x));
     }
+    // Compare only confirmed endpoints. An interior draw differs from a
+    // moving endpoint even when both branches receive identical controls.
+    const float absent = omitted ? omitted->positions[t] : 0.f;
     const auto submit = [&](float x, Ns offset, Log::Outcome outcome, bool original) {
       const auto shown = log.shown();
       const auto when = Clock::time_point{} + std::chrono::duration_cast<Clock::duration>(elapsed+offset);
@@ -119,7 +133,7 @@ Trial replay(uint64_t first, unsigned mask, unsigned hz, Fault fault = Fault::No
       pacing.after(log.shown() + log.count(Log::Again), when);
       if (original)
         markers.returned(shown, log.shown(), driver::pictures() > before, Clock::now());
-      if (log.shown() > shown && x != 0 && trial.response == depth) {
+      if (original && log.shown() > shown && x != absent && trial.response == depth) {
         trial.response = t;
         trial.offset = offset;
       }
@@ -127,9 +141,8 @@ Trial replay(uint64_t first, unsigned mask, unsigned hz, Fault fault = Fault::No
     Ns offset{};
     // Only interior display slots can take a later endpoint. First output
     // remains immediate; never wait for another controller or guest sample.
-    const unsigned released = pulse + 1 + unsigned(fault == Fault::LateInput);
-    const bool extra = hz && t > released && !mid.empty();
-    if (extra || (fault == Fault::LatePresent && t == pulse)) {
+    const bool extra = hz && !changed && !mid.empty();
+    if (extra || (fault == Fault::LatePresent && t == target)) {
       for (uint64_t j = 0; j < window.count; ++j) {
         if (window.phase(j) < .5) continue;
         offset = Ns(int64_t(window.phase(j) * window.duration.count()));
@@ -140,12 +153,14 @@ Trial replay(uint64_t first, unsigned mask, unsigned hz, Fault fault = Fault::No
     if (extra) {
       submit(mid[0].position[0], Ns{}, Log::Shown, false);
       ++trial.extras;
+      trial.extra_ticks |= 1u << t;
     }
     Log::Outcome outcome = Log::Shown;
-    if (t == pulse && fault == Fault::Busy) outcome = Log::Busy;
-    if (t == pulse && fault == Fault::Repeat) outcome = Log::Again;
-    const bool stale = t == pulse && fault == Fault::Stale;
-    submit(stale ? previous : draw.x, offset, outcome, true);
+    if (t == target && fault == Fault::Busy) outcome = Log::Busy;
+    if (t == target && fault == Fault::Repeat) outcome = Log::Again;
+    // A fresh serial carrying the still-moving control is also stale.
+    const bool stale = t == target && fault == Fault::Stale;
+    submit(stale ? absent : draw.x, offset, outcome, true);
     CHECK(bool(markers.shown) == (outcome == Log::Shown));
     timing.record(markers, begin, done);
     for (int s = 0; s < 2; ++s) {
@@ -163,8 +178,8 @@ Trial replay(uint64_t first, unsigned mask, unsigned hz, Fault fault = Fault::No
   return trial;
 }
 
-bool same_response(const Trial& off, const Trial& on) {
-  return off.response == pulse && on.response == pulse && off.offset == Ns{} && on.offset == Ns{} &&
+bool same_response(const Trial& off, const Trial& on, unsigned target = pulse) {
+  return off.response == target && on.response == target && off.offset == Ns{} && on.offset == Ns{} &&
          off.hashes == on.hashes && off.positions == on.positions;
 }
 } // namespace
@@ -218,6 +233,32 @@ int main(int argc, char** argv) {
       else CHECK(bad.response == pulse+1);
     }
   }
+  for (unsigned mask : {1u,2u}) {
+    const auto& omitted = controls[mask];
+    const auto off = replay(first,mask,0,Fault::None,&omitted);
+    for (unsigned t = 0; t < interrupt; ++t) {
+      CHECK(off.hashes[t] == omitted.hashes[t]);
+      CHECK(off.positions[t] == omitted.positions[t]);
+    }
+    CHECK(omitted.positions[interrupt-1] != omitted.positions[interrupt]);
+    CHECK(off.hashes[interrupt].drawn != omitted.hashes[interrupt].drawn);
+    const float impulse = mask == 1 ? -.5f*.3f : 42*.01f;
+    CHECK(std::abs(off.positions[interrupt]-omitted.positions[interrupt]-impulse) < 1.e-6f);
+    CHECK(off.response == interrupt && off.offset == Ns{} && !off.extras);
+    for (unsigned hz : {120u,144u,240u}) {
+      const auto on = replay(first,mask,hz,Fault::None,&omitted);
+      CHECK(same_response(off,on,interrupt));
+      // Both the opposite-port pulse and its release interrupt interpolation.
+      CHECK(on.extras == 2 && on.extra_ticks == ((1u << (interrupt-1)) | (1u << (interrupt+2))));
+    }
+    for (auto fault : {Fault::LateInput, Fault::LatePresent, Fault::Busy, Fault::Repeat, Fault::Stale}) {
+      const auto bad = replay(first,mask,120,fault,&omitted);
+      CHECK(!same_response(off,bad,interrupt));
+      CHECK((bad.hashes == off.hashes) == (fault != Fault::LateInput));
+      if (fault == Fault::LatePresent) CHECK(bad.response == interrupt && bad.offset > Ns{});
+      else CHECK(bad.response == interrupt+1);
+    }
+  }
   gfx::sink = gfx::driver_digest;
-  std::puts("PASS synthetic refresh response, 4 controls, 12 paired replays, 15 rejected delays or stale submissions. No scanout measured.");
+  std::puts("PASS synthetic refresh response, 6 controls, 18 paired replays, 25 rejected delays or stale submissions. No scanout measured.");
 }
