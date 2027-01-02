@@ -165,10 +165,25 @@ py -3.12 -m launcher.client --profile vanilla --player-build simulation-trial --
 ```
 
 The trial combines word reversal, widened single arithmetic, cross-unit
-leaf calls, countdowns, paired-single transfers and mutex writes. The
-generation receipt includes the exact switches. A normal rebuild resets
-both native switches. Use explicit player selection with the trial.
-Neither a default launcher choice nor a direct title peer can select it.
+leaf calls, countdowns, paired-single transfers and mutex writes.
+It now emits paired arithmetic and scalar fused operations, inlines
+two-lane transfers and groups consecutive scalar stores. The report
+lists the emitted site counts. These are static counts. Use fresh
+directories to preserve any earlier pair for comparison.
+
+The generation receipt includes the exact switches. A normal rebuild
+resets the native experiments and the private wait, color and slice
+diagnostics. The default launcher and direct title peers exclude trials.
+
+For a synthetic comparison on x86-64-v3 with Clang, run
+`python -IB tests/oracle/bench_combined.py --run` in a development shell.
+This compares the previous trial against the new paired helpers. It
+includes feedback into an overlapping coefficient, the same loop with
+disjoint memory, and a scheduler that changes both data and quantization.
+The benchmark checks CPU state, memory and dirty pages at polls and step
+boundaries. It measures seven passes of a small guest loop without
+restoring a game. Use `python -IB tests/oracle/test_scalar_mac.py --native`
+and `--bench` separately for scalar correctness and timings.
 
 On each PC use the same independently reviewed two-player input and
 file set for both builds. Run `tests/rollback/full_route.py` with

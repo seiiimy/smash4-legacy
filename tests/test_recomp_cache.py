@@ -67,6 +67,14 @@ class CacheTests(unittest.TestCase):
                 facts.update(inline_leaves=True, inline_leaf_sites=3)
             if "--fold-countdowns" in args:
                 facts.update(fold_countdowns=True, countdown_sites=2)
+            if "--paired-math" in args:
+                facts.update(paired_math=True, paired_math_sites=9)
+            if "--inline-transfers" in args:
+                facts.update(inline_transfers=True, inline_transfer_sites=5)
+            if "--scalar-mac" in args:
+                facts.update(scalar_mac=True, scalar_mac_sites=7, scalar_mac_wide_sites=2)
+            if "--store-groups" in args:
+                facts.update(store_groups=True, store_runs=2, grouped_stores=6)
             facts.update(self.extra_facts)
             (self.gen / "report.json").write_text(json.dumps(facts), "ascii")
         return int(task == self.failure)
@@ -91,7 +99,8 @@ class CacheTests(unittest.TestCase):
             return build.main()
 
     def test_simulation_trial_identity_and_targets(self):
-        switches = ["--batch-reverse", "--widened-single", "--inline-leaves", "--fold-countdowns"]
+        switches = ["--batch-reverse", "--widened-single", "--inline-leaves", "--fold-countdowns",
+                    "--paired-math", "--inline-transfers", "--store-groups", "--scalar-mac"]
         player = self.work / "build/.s4-player-v1"
         markers = {}
         for trial, fresh in [(False, True), (True, True), (True, False), (False, True), (False, False)]:
@@ -119,14 +128,32 @@ class CacheTests(unittest.TestCase):
                     report = (self.work / "evidence/report.txt").read_text()
                     self.assertIn("Simulation trial: private diagnostic", report)
                     self.assertIn("Inline leaf sites: 3", report)
+                    self.assertIn("Paired math sites: 9", report)
+                    self.assertIn("Inline transfer sites: 5", report)
+                    self.assertIn("Scalar fused sites: 7", report)
+                    self.assertIn("Widened scalar fused sites: 2", report)
+                    self.assertIn("Store runs: 2", report)
+                    self.assertIn("Grouped stores: 6", report)
                 elif player.exists():
                     self.assertEqual(json.loads(player.read_text()), {"pending": True})
         self.assertNotEqual(markers[True], markers[False])
 
+    def test_older_trial_generation_rejected(self):
+        previous = dict(batch_reverse=True, widened_single=True, inline_leaves=True, fold_countdowns=True,
+                        inline_leaf_sites=3, countdown_sites=2)
+        for trial in (True, False):
+            self.assertFalse(build.generation_matches(previous, trial))
+            self.assertFalse(build.generation_matches(dict(inline_transfer_sites=1), trial))
+
     def test_trial_options_must_match_actual_generation(self):
         for facts in ({"batch_reverse": False}, {"widened_single": 1}, {"inline_leaves": False},
                       {"inline_leaf_sites": -1}, {"inline_leaf_sites": True},
-                      {"fold_countdowns": False}, {"countdown_sites": True}):
+                      {"fold_countdowns": False}, {"countdown_sites": True},
+                      {"paired_math": False}, {"paired_math_sites": None},
+                      {"inline_transfers": 1}, {"inline_transfer_sites": -1},
+                      {"store_groups": False}, {"store_runs": True},
+                      {"grouped_stores": 3}, {"grouped_stores": 17}, {"scalar_mac": False},
+                      {"scalar_mac_sites": True}, {"scalar_mac_wide_sites": 8}):
             with self.subTest(facts=facts):
                 self.extra_facts = facts
                 with self.assertRaisesRegex(build.Failed, "simulation options"):
