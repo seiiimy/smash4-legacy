@@ -56,6 +56,7 @@ struct ColorSurface {
   // Not 0: only this much of it, from the upper left corner, was ever drawn. The rest is still in memory, see `whole`.
   uint32_t wide = 0, tall = 0;
   bool sized = false;                            // somebody used it as a picture of exactly that size
+  bool movie = false;                            // last write was a full CPU movie conversion
   size_t size() const { return size_t(s.pitch) * s.rows; }
 };
 struct DepthSurface { uint32_t address = 0, bytes = 0, size = 0, mode = 0, swizzle = 0; uint64_t used = 0, written = 0; bool dirty = false, other = false; latte::DepthTarget pixels; CardCopy card; };
@@ -263,7 +264,7 @@ public:
       for (auto& k : kept_) if (k.s == c.s && k.written < m.clock && k.until >= m.clock) {
         if (k.card ? card->put_back(k.card, c) : !k.pixels.empty()) {
           c.wide = 0;
-          if (k.card) on_the_card(c); else { c.pixels = k.pixels; changed(c); }
+          if (k.card) on_the_card(c); else { c.pixels = k.pixels; changed(c); c.movie = k.movie; }
           c.written = k.written; c.lasting = true;
         }
         break;
@@ -402,16 +403,9 @@ private:
     Color* c = target(s, true);
     if (!c || !whole(*c) || !sync(*c, "movie target") || c->pixels.size() < width * height) return false;
     keep(*c);
-    for (uint32_t row = 0; row < height; ++row) {
-      const auto sy = (2 * row + 1) / 3;
-      const auto* luma = data + sy * MoviePlanes::width;
-      const auto* chroma = data + MoviePlanes::bytes + (sy / 2) * MoviePlanes::width;
-      for (uint32_t x = 0; x < width; ++x) {
-        const auto sx = (2 * x + 1) / 3, pair = sx & ~1u;
-        c->pixels[row * width + x] = MoviePlanes::rgba(luma[sx], chroma[pair], chroma[pair + 1]);
-      }
-    }
+    MoviePlanes::expand(data, c->pixels.data());
     changed(*c);
+    c->movie = true;
     ++movie_draws_;
     ++approximate_;
     return true;
@@ -635,10 +629,10 @@ private:
     return true;
   }
   void wrote(Depth& d) { d.written = clock_; d.other = false; }
-  void wrote(Color& c) { c.written = clock_; c.frame = swaps_; c.other = c.lasting = c.composited = false; }
+  void wrote(Color& c) { c.written = clock_; c.frame = swaps_; c.other = c.lasting = c.composited = c.movie = false; }
   // Before something new is drawn into a surface. A picture that already lasted, like the scene behind a pause, may be
   // wanted again when the game goes back. Others are drawn anew in every frame, and keeping those would cost too much.
-  struct Kept { Surface s; uint64_t written = 0, until = 0, card = 0; std::vector<uint64_t> pixels; };
+  struct Kept { Surface s; uint64_t written = 0, until = 0, card = 0; std::vector<uint64_t> pixels; bool movie = false; };
   std::array<Kept, 4> kept_;
   std::map<uint32_t, uint32_t> swizzles_;        // of depth buffers, by address
   bool rewinds_ = false;                         // somebody asked for a moment
@@ -646,7 +640,7 @@ private:
     if (!rewinds_ || !c.lasting || c.other || !whole(c)) return;
     auto& k = *std::min_element(kept_.begin(), kept_.end(), [](auto& a, auto& b) { return a.until < b.until; });
     if (card && k.card) card->drop_screen(k.card);
-    k = {c.s, c.written, clock_, 0, {}};
+    k = {c.s, c.written, clock_, 0, {}, c.movie};
     if (card && (c.card.newer || c.card.waiting)) k.card = card->keep_screen(c, c.s.pitch, c.s.rows);
     else k.pixels = c.pixels;
     c.lasting = false;
@@ -1204,7 +1198,11 @@ private:
     auto& out = shown.image;
     out.width = w[1]; out.height = w[2];
     if (auto* c = held(s)) { carried_ += c->other; c->lasting |= c->frame != swaps_; if (!whole(*c, w[1], w[2])) return false; }
-    if (auto* c = held(s); c && card && (c->card.newer || c->card.waiting) && (shown.card = card->keep_screen(*c, w[1], w[2]))) return true;
+    // The player presents a kept card screen. A converted movie starts on
+    // the CPU, so let keep_screen upload it at copy time, before guest reuse.
+    // A second copy can use that same surface even after the upload.
+    if (auto* c = held(s); c && card && (c->card.newer || c->card.waiting || c->movie) &&
+        (shown.card = card->keep_screen(*c, w[1], w[2]))) return true;
     std::vector<uint64_t> pixels;
     if (!contents(s, pixels, w[1], w[2])) return false;
     out.rgba.resize(size_t(out.width) * out.height);
