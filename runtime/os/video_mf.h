@@ -3,6 +3,7 @@
 // Reference: Microsoft Learn, H.264 Video Decoder and IMFTransform.
 #pragma once
 #include <cstdint>
+#include "video_trace.h"
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -33,10 +34,21 @@ namespace s4_video {
 struct Packet { const uint8_t* bytes; uint32_t length; };
 #ifdef S4_HAS_MF_VIDEO
 using Microsoft::WRL::ComPtr;
+// Trace rejected operations only. Preserve the exact HRESULT bits. No
+// packet, pixel data or OS error text is included in the event.
+inline bool accepted(const char* stage, HRESULT hr) {
+    if (SUCCEEDED(hr)) return true;
+    if (os::video_trace) os::video_trace(stage, 0., uint32_t(hr));
+    return false;
+}
+inline bool layout_error(const char* stage) {
+    if (os::video_trace) os::video_trace(stage, 0., 0);
+    return false;
+}
 struct Runtime {
     HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    bool active = (SUCCEEDED(com) || com == RPC_E_CHANGED_MODE) &&
-                  SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
+    bool active = (com == RPC_E_CHANGED_MODE || accepted("mf-com", com)) &&
+                  accepted("mf-startup", MFStartup(MF_VERSION, MFSTARTUP_LITE));
     ~Runtime() {
         if (active) MFShutdown();
         if (SUCCEEDED(com)) CoUninitialize();
@@ -80,18 +92,21 @@ struct Decoder {
         for (DWORD i = 0; i < 32; ++i) {
             ComPtr<IMFMediaType> t;
             GUID format;
-            if (FAILED(codec->GetOutputAvailableType(0, i, &t))) break;
+            if (!accepted("mf-output-enumeration", codec->GetOutputAvailableType(0, i, &t))) return false;
             if (FAILED(t->GetGUID(MF_MT_SUBTYPE, &format)) || format != MFVideoFormat_NV12) continue;
             UINT32 w, h;
-            if (FAILED(MFGetAttributeSize(t.Get(), MF_MT_FRAME_SIZE, &w, &h)) || w != width || h != height ||
-                FAILED(codec->SetOutputType(0, t.Get(), 0)) || FAILED(codec->GetOutputStreamInfo(0, &info))) return false;
+            if (!accepted("mf-output-size", MFGetAttributeSize(t.Get(), MF_MT_FRAME_SIZE, &w, &h))) return false;
+            if (w != width || h != height) return layout_error("mf-dimensions");
+            if (!accepted("mf-output-type", codec->SetOutputType(0, t.Get(), 0)) ||
+                !accepted("mf-output-info", codec->GetOutputStreamInfo(0, &info))) return false;
             stride = MFGetAttributeUINT32(t.Get(), MF_MT_DEFAULT_STRIDE, w);
-            return stride >= width && stride <= 16384;
+            if (stride < width || stride > 16384) return layout_error("mf-stride");
+            return true;
         }
-        return false;
+        return layout_error("mf-no-nv12");
     }
     bool init() {
-        if (FAILED(CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER,
+        if (!accepted("mf-create-decoder", CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER,
                                     IID_PPV_ARGS(&codec)))) return false;
         // No device manager, GPU surface or renderer. Prefer one CPU worker.
         ComPtr<IMFAttributes> attrs;
@@ -102,15 +117,15 @@ struct Decoder {
             if (desired >= 0) attrs->SetUINT32(CODECAPI_AVLowLatencyMode, 1);
         }
         ComPtr<IMFMediaType> t;
-        return SUCCEEDED(MFCreateMediaType(&t)) &&
-               SUCCEEDED(t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) &&
-               SUCCEEDED(t->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264)) &&
-               SUCCEEDED(MFSetAttributeSize(t.Get(), MF_MT_FRAME_SIZE, width, height)) &&
-               SUCCEEDED(MFSetAttributeRatio(t.Get(), MF_MT_FRAME_RATE, 30, 1)) &&
-               SUCCEEDED(t->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)) &&
-               SUCCEEDED(codec->SetInputType(0, t.Get(), 0)) && output_type() &&
-               SUCCEEDED(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)) &&
-               SUCCEEDED(codec->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
+        return accepted("mf-media-type", MFCreateMediaType(&t)) &&
+               accepted("mf-major-type", t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) &&
+               accepted("mf-subtype", t->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264)) &&
+               accepted("mf-frame-size", MFSetAttributeSize(t.Get(), MF_MT_FRAME_SIZE, width, height)) &&
+               accepted("mf-frame-rate", MFSetAttributeRatio(t.Get(), MF_MT_FRAME_RATE, 30, 1)) &&
+               accepted("mf-interlace", t->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive)) &&
+               accepted("mf-input-type", codec->SetInputType(0, t.Get(), 0)) && output_type() &&
+               accepted("mf-begin-streaming", codec->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)) &&
+               accepted("mf-start-stream", codec->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
     }
     template<class Output>
     bool pull(std::vector<uint8_t>& nv12, Output& output) {
@@ -128,24 +143,26 @@ struct Decoder {
                 if (!output_type()) return false;
                 continue;
             }
-            if (FAILED(hr) || !out || (buf.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE)) return false;
+            if (!accepted("mf-process-output", hr)) return false;
+            if (!out || (buf.dwStatus & MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE)) return layout_error("mf-no-output");
             LONGLONG stamp;
-            if (FAILED(out->GetSampleTime(&stamp))) return false;
+            if (!accepted("mf-output-time", out->GetSampleTime(&stamp))) return false;
             if (desired >= 0 && stamp != desired) continue;
             if (stamp < 0 || stamp % interval != 0 || (desired >= 0 && !nv12.empty())) return false;
             ComPtr<IMFMediaBuffer> block;
-            if (FAILED(out->ConvertToContiguousBuffer(&block))) return false;
+            if (!accepted("mf-output-buffer", out->ConvertToContiguousBuffer(&block))) return false;
             const auto rows = height + height / 2;
             nv12.resize(width * rows);
             BYTE* p;
             DWORD size;
-            if (FAILED(block->Lock(&p, nullptr, &size))) return false;
+            if (!accepted("mf-lock-output", block->Lock(&p, nullptr, &size))) return false;
             const bool fits = size == stride * rows;
             if (fits) {
                 for (uint32_t y = 0; y != rows; ++y)
                     std::memcpy(nv12.data() + y * width, p + y * stride, width);
             }
-            if (FAILED(block->Unlock()) || !fits) return false;
+            if (!accepted("mf-unlock-output", block->Unlock())) return false;
+            if (!fits) return layout_error("mf-output-length");
             if (!output(stamp / interval, std::as_const(nv12))) return false;
         }
         return false;
@@ -164,10 +181,11 @@ inline bool decode_packets(const std::vector<Packet>& packets, uint32_t width, u
         const LONGLONG stamp = (presentation ? presentation[i] : i) * Decoder::interval;
         ComPtr<IMFSample> in;
         if (!packet.bytes || !sample(packet.length, in, packet.bytes) ||
-            FAILED(in->SetSampleTime(stamp)) || FAILED(in->SetSampleDuration(Decoder::interval)) ||
-            FAILED(d.codec->ProcessInput(0, in.Get(), 0)) || !d.pull(nv12, output)) return false;
+            !accepted("mf-input-time", in->SetSampleTime(stamp)) ||
+            !accepted("mf-input-duration", in->SetSampleDuration(Decoder::interval)) ||
+            !accepted("mf-process-input", d.codec->ProcessInput(0, in.Get(), 0)) || !d.pull(nv12, output)) return false;
     }
-    return SUCCEEDED(d.codec->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)) &&
+    return accepted("mf-drain", d.codec->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)) &&
            d.pull(nv12, output) && !nv12.empty();
 }
 
