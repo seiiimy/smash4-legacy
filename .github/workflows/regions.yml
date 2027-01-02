@@ -1,0 +1,64 @@
+name: Check every stage region and replay retention
+"on":
+  push:
+    branches: [hero/check-regions-385]
+permissions: {}
+jobs:
+  test:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ${{ matrix.suite == 'arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [host, menus, regions, retention]
+    steps:
+      - name: Fetch only the public source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          ref=aaef65cb7434a9b64aed9043d8815b0af4032d1a
+          if test "${{ matrix.suite }}" = regions; then ref=51558fa75159fb2150f9ed21f9c2a7dba8dbd738; fi
+          git fetch -q --depth=1 --no-tags origin "$ref"
+          git checkout -q --detach "$ref"
+          test "$(git rev-parse HEAD)" = "$ref"
+          git log -1 --format=%H
+      - name: Run isolated synthetic tests
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          d="$(mktemp -d)"
+          export TMPDIR="$d"
+          export PYTHONDONTWRITEBYTECODE=1
+          case "$SUITE" in
+            menus)
+              python3 -B tests/presentation/run.py
+              ;;
+            host)
+              git init -q "$d/mono"
+              git -C "$d/mono" fetch -q --no-tags --depth=1 https://github.com/LoupVaillant/Monocypher.git ab2b16dd619ad5f6979a4fbe69cfa324a6fcc35f
+              git -C "$d/mono" checkout -q --detach FETCH_HEAD
+              m="$d/mono/src"
+              clang -c "$m/monocypher.c" -o "$d/mono.o"
+              clang++ -std=c++20 -Wall -Wextra -Werror -I runtime/ppc -I "$m" tests/host/menu_bridge.cpp net/session_types.cpp "$d/mono.o" -o "$d/bridge"
+              "$d/bridge"
+              ;;
+            regions)
+              mkdir -p private/stages
+              clang++ -std=c++20 -Wall -Wextra -Werror -O1 -I runtime/ppc tests/modes/stage_contract.cpp -o "$d/contract"
+              python3 -B tests/modes/stage_rejections.py "$d/contract" private/stages
+              python3 -B tests/modes/test_stage_reference.py
+              python3 -B tests/presentation/test_dump.py
+              ;;
+            retention)
+              clang++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -I runtime/ppc tests/presentation/replay_retention.cpp -o "$d/save"
+              "$d/save"
+              python3 -B tests/host/test_title_replay.py
+              ;;
+          esac
