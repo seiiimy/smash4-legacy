@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "scheduler.h"
 #include "arm64_stack.h"
+#ifdef S4_TRACE_WAITS
+#include "wait_trace.h"
+#endif
 #include "../platform/pages.h"
 #include <cstddef>
 #include <cstdio>
@@ -147,6 +150,9 @@ Ran run(uint64_t until) {
       if (!due) break;
       due->timed_out = 1;
       const bool owned = due->wait_owner != 0;
+#ifdef S4_TRACE_WAITS
+      if (wait_trace::out) wait_trace::report(*due, "timeout");
+#endif
       ready(*due);
       if (owned) update_priorities();
     }
@@ -253,6 +259,9 @@ void set_affinity(uint32_t handle, uint32_t affinity) {
 void (*on_finish)(Thread&);
 static void finish(Thread& t, uint32_t value) {
   t.exit_value = value;
+#ifdef S4_TRACE_WAITS
+  if (wait_trace::out && t.status == Status::Waiting) wait_trace::report(t, "cancel");
+#endif
   if (on_finish) on_finish(t);
   t.status = t.detached ? Status::Free : Status::Done;
   t.wait_key = t.wait_owner = 0;
@@ -294,7 +303,11 @@ bool join(uint32_t handle, uint32_t* exit_value) {
 }
 
 // ---- waiting ----
+#ifdef S4_TRACE_WAITS
+bool wait(uint32_t key, uint64_t ticks, uint32_t owner, std::source_location site) {
+#else
 bool wait(uint32_t key, uint64_t ticks, uint32_t owner) {
+#endif
   Thread& t = self();
   t.status = Status::Waiting;
   t.wait_key = key;
@@ -302,6 +315,9 @@ bool wait(uint32_t key, uint64_t ticks, uint32_t owner) {
   t.timed_out = 0;
   t.deadline = ticks >= NEVER - g->now ? NEVER : g->now + ticks;
   t.order = ++g->next_order;
+#ifdef S4_TRACE_WAITS
+  if (wait_trace::out) wait_trace::begin(t, site);
+#endif
   if (owner) update_priorities();
   switch_out();
   return !t.timed_out;
@@ -326,6 +342,9 @@ int wake_later(uint32_t key, int count) {
     }
     if (!best) break;
     owned |= best->wait_owner != 0;
+#ifdef S4_TRACE_WAITS
+    if (wait_trace::out) wait_trace::report(*best, "wake");
+#endif
     ready(*best);
     ++woken;
   }

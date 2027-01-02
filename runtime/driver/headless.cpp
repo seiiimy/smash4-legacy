@@ -40,6 +40,11 @@
 #include "script.h"
 #include "../files/disk.h"
 #include "../os/video_trace.h"
+#ifdef S4_TRACE_WAITS
+#include "../sched/wait_trace.h"
+#include "../os/os.h"
+#include "draw_windows.h"
+#endif
 #include <filesystem>
 #include "../platform/trace_target.h"
 #include "../state/save.h"
@@ -266,6 +271,21 @@ int main(int argc, char** argv) {
   driver::Script script;
   std::string problem;
   if (draw_from_to && !windows.read(draw_from_to, frames, problem)) { std::fprintf(stderr, "%s\n", problem.c_str()); return 2; }
+#ifdef S4_TRACE_WAITS
+  driver::DrawWindows wait_windows;
+  if (const char* ranges = std::getenv("S4_WAIT_WINDOWS")) {
+    if (every || !wait_windows.read(ranges, frames, problem)) {
+      std::fputs("S4_WAIT_WINDOWS needs ordered, nonoverlapping start-end ranges within a forward run without --check-restore\n", stderr);
+      return 2;
+    }
+    sched::wait_trace::out = stderr;
+  }
+#else
+  if (std::getenv("S4_WAIT_WINDOWS")) {
+    std::fputs("S4_WAIT_WINDOWS needs a separate -DS4_TRACE_WAITS=ON build\n", stderr);
+    return 2;
+  }
+#endif
   if (script_path && !script.read(script_path, problem)) { std::fprintf(stderr, "%s\n", problem.c_str()); return 2; }
   if (options.legacy_dash && !driver::movement_files::allowed(options.legacy_dash,
       {.log=log_path, .policy_dir=replay.mode ? replay.record : nullptr, .draw=draw_with,
@@ -377,7 +397,20 @@ int main(int argc, char** argv) {
     const auto start_step = stamp();
     const auto pads = recording ? recording->next(f, script) : std::optional{script.at(f)};
     if (!pads) { std::fputs("unexpected Legacy replay frame\n", stderr); std::fclose(log); return 1; }
+#ifdef S4_TRACE_WAITS
+    const bool watch = wait_windows && wait_windows.at(f);
+    if (wait_windows) sched::wait_trace::select(f, watch);
+    const auto before = watch ? os::display_counts() : os::DisplayCounts{};
+#endif
     const driver::Step s = driver::step(*pads);
+#ifdef S4_TRACE_WAITS
+    if (watch && s == driver::Step::Done) {
+      const auto after = os::display_counts();
+      std::fprintf(stderr, "WAIT display frame=%llu asked=%u shown=%u syncs=%u queued=%u\n", (unsigned long long)f,
+                   after.asked - before.asked, after.shown - before.shown, after.syncs - before.syncs, after.asked - after.shown);
+      sched::wait_trace::boundary();
+    }
+#endif
     const auto end_step = stamp();
     if (profile && !pictures && s == driver::Step::Done) {
       std::fprintf(stderr, "SIMULATION %llu step_ms %.4f\n", (unsigned long long)f,

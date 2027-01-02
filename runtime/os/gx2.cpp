@@ -23,6 +23,9 @@ constexpr uint32_t SCREENS = GX2_STATE + 0xC0;           // TV and GamePad: {buf
 constexpr uint32_t GX2R_ALLOC = GX2_STATE + 0x100;
 constexpr uint32_t VSYNC_KEY = SCREEN_THREAD + 2, FLIP_KEY = SCREEN_THREAD + 6;
 uint32_t swaps() { return rd32(ASKED); }
+#ifdef S4_TRACE_WAITS
+DisplayCounts display_counts() { return {rd32(ASKED), rd32(SHOWN), rd32(VSYNCS)}; }
+#endif
 static uint32_t any(Context& c, int n) { return n < 8 ? c.r[3 + n] : rd32(c.r[1] + 8 + (n - 8) * 4); }   // the ninth is on the stack
 static uint32_t fbits(double d) { return std::bit_cast<uint32_t>((float)d); }
 static uint32_t F(Context& c, int n) { return fbits(c.f[n].ps0); }                                        // n from 1
