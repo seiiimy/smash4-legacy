@@ -402,15 +402,7 @@ private:
     Color* c = target(s, true);
     if (!c || !whole(*c) || !sync(*c, "movie target") || c->pixels.size() < width * height) return false;
     keep(*c);
-    for (uint32_t row = 0; row < height; ++row) {
-      const auto sy = (2 * row + 1) / 3;
-      const auto* luma = data + sy * MoviePlanes::width;
-      const auto* chroma = data + MoviePlanes::bytes + (sy / 2) * MoviePlanes::width;
-      for (uint32_t x = 0; x < width; ++x) {
-        const auto sx = (2 * x + 1) / 3, pair = sx & ~1u;
-        c->pixels[row * width + x] = MoviePlanes::rgba(luma[sx], chroma[pair], chroma[pair + 1]);
-      }
-    }
+    MoviePlanes::expand(data, c->pixels.data());
     changed(*c);
     ++movie_draws_;
     ++approximate_;
