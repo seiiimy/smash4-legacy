@@ -36,6 +36,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "driver.h"
 #include "play_controls.h"
+#if defined(_WIN32) && defined(S4_LOCAL_FRAME_STEP) && S4_LOCAL_FRAME_STEP
+#include "offline_step.h"
+#endif
 #include "../files/disk.h"
 #include "../gfx/draw_bridge.h"
 #include "../gfx/vulkan_draw.h"
@@ -93,6 +96,9 @@ int main(int argc, char** argv) {
   bool gc_check = false;
   uint64_t frames = 0;
   bool free_running = false;
+#if defined(_WIN32) && defined(S4_LOCAL_FRAME_STEP) && S4_LOCAL_FRAME_STEP
+  std::optional<play::OfflineStep> stepping;
+#endif
   os::Options options;
   host::title_replay::Request replay;
   bool time_seen = false, prompt = false;
@@ -148,6 +154,9 @@ int main(int argc, char** argv) {
     bool ok = v != nullptr;
     if (!ok) {}
     else if (k == "--image") image = v;
+#if defined(_WIN32) && defined(S4_LOCAL_FRAME_STEP) && S4_LOCAL_FRAME_STEP
+    else if (k == "--legacy-frame-step" && !stepping && !std::strcmp(v, "diagnostic")) stepping.emplace();
+#endif
     else if (k == "--legacy-record" && !replay.record && !replay.replay) replay.record = v;
     else if (k == "--legacy-replay" && !replay.record && !replay.replay) replay.replay = v;
     else if (k == "--legacy-save-mode" && !replay.mode) replay.mode = v;
@@ -232,6 +241,16 @@ int main(int argc, char** argv) {
     if (!ok) { std::fprintf(stderr, "wrong argument: %s\n", k.c_str()); return 2; }
   }
   if (!image) { std::fputs("needs --image\n", stderr); return 2; }
+#if defined(_WIN32) && defined(S4_LOCAL_FRAME_STEP) && S4_LOCAL_FRAME_STEP
+  if (stepping) {
+    if (!play::OfflineStep::allowed(options, bool(replay), controls.has_value(), gc_check, free_running, frames)) {
+      std::fputs("Frame-step diagnostic needs complete offline Legacy without saves, replay, maps, device checks or benchmarks.\n", stderr);
+      return 2;
+    }
+    options.read_only_saves = true;
+    std::fputs("Offline frame-step diagnostic. Fighter ownership does not establish Training mode.\n", stderr);
+  }
+#endif
   if (controls && !play::LocalControls::allowed(options, bool(replay), gc_check)) {
     std::fputs("Control maps require complete offline Legacy without recording, replay or device checks.\n",stderr);
     return 2;
@@ -383,6 +402,9 @@ int main(int argc, char** argv) {
     play::InputTiming::Frame markers;
     const auto pictures = frames ? driver::pictures() : 0;
     auto* timing = frames || controls ? &markers : nullptr;
+#if defined(_WIN32) && defined(S4_LOCAL_FRAME_STEP) && S4_LOCAL_FRAME_STEP
+    if (stepping) timing = &markers;
+#endif
 #ifdef S4_PLAYER_GC
     play::CubeSample gc_sample;
 #endif
@@ -404,10 +426,40 @@ int main(int argc, char** argv) {
 #ifdef S4_PLAYER_GC
     if (mapping && cube.fault()) { lost = true; break; }
 #endif
+#if defined(_WIN32) && defined(S4_LOCAL_FRAME_STEP) && S4_LOCAL_FRAME_STEP
+    const uint64_t tick = stepping ? driver::frame() : 0;
+    if (stepping) {
+      if (window.closing) break;
+      const bool advance = stepping->advance(pads, driver::landing::offline_actors(),
+                                             window.continuous_focus(), markers);
+      if (!advance) {
+        if (const auto text = stepping->caption(tick)) window.title(*text);
+        // Pump and poll once per display interval while frozen. No game, audio,
+        // draw, or pacing sample is fabricated. Resume without a catch-up burst.
+        epoch = began + period;
+        timeline = std::chrono::nanoseconds::zero();
+        counted = epoch;
+        before = tick;
+        queued_before = pacing.queued;
+        std::this_thread::sleep_until(epoch);
+        continue;
+      }
+    }
+#endif
     const auto sim = frames ? play::Clock::now() : began;
     step = driver::step(pads);
     const auto finished = frames ? play::Clock::now() : began;
     if (step != driver::Step::Done) break;
+#if defined(_WIN32) && defined(S4_LOCAL_FRAME_STEP) && S4_LOCAL_FRAME_STEP
+    if (stepping) {
+      if (driver::frame() != tick + 1) {
+        std::fputs("Frame-step diagnostic lost tick continuity.\n", stderr);
+        lost = true;
+        break;
+      }
+      if (const auto text = stepping->caption(driver::frame())) window.title(*text);
+    }
+#endif
 #ifdef S4_PLAYER_GC
     if (gc_check) gc_observed.record(gc_sample,pads);
 #endif
@@ -430,7 +482,11 @@ int main(int argc, char** argv) {
       const double elapsed = std::chrono::duration<double>(now - counted).count();
       std::snprintf(text, sizeof text, "Smash 4 | %.1f game fps | %.1f presents/s", double(driver::frame() - before) / elapsed, double(pacing.queued - queued_before) / elapsed);
       queued_before = pacing.queued;
+#if defined(_WIN32) && defined(S4_LOCAL_FRAME_STEP) && S4_LOCAL_FRAME_STEP
+      if (!stepping) window.title(text);
+#else
       window.title(text);
+#endif
       counted = now; before = driver::frame();
     }
     timeline += cadence.advance().duration;

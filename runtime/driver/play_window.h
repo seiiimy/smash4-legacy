@@ -48,6 +48,15 @@ public:
   void pump() { MSG m; while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); } }
   void title(const std::string& text) { SetWindowTextW(window_, std::wstring(text.begin(), text.end()).c_str()); }   // plain letters only
   bool focused() const { return GetForegroundWindow() == window_; }
+#if defined(_WIN32) && defined(S4_LOCAL_FRAME_STEP) && S4_LOCAL_FRAME_STEP
+  // Detect a quick switch away and back even if both events arrived
+  // between two polls. Only the private frame diagnostic reads this.
+  bool continuous_focus() {
+    const bool uninterrupted = !focus_lost_;
+    focus_lost_ = false;
+    return uninterrupted && focused();
+  }
+#endif
   // Used only after releasing the swap chain. The client area remains
   // visible in borderless fullscreen where a title-bar question would vanish.
   void replay_prompt(unsigned seconds, bool adapter) {
@@ -65,6 +74,9 @@ public:
 
 private:
   HWND window_ = nullptr;
+#if defined(_WIN32) && defined(S4_LOCAL_FRAME_STEP) && S4_LOCAL_FRAME_STEP
+  bool focus_lost_ = false;
+#endif
   bool full_ = false, adapter_ = false;
   unsigned seconds_ = 0;
   void paint_choice() const {
@@ -132,6 +144,9 @@ private:
     if (m == WM_NCCREATE) SetWindowLongPtrW(w, GWLP_USERDATA, (LONG_PTR)((CREATESTRUCTW*)b)->lpCreateParams);
     auto* self = (Window*)GetWindowLongPtrW(w, GWLP_USERDATA);
     switch (m) {
+#if defined(_WIN32) && defined(S4_LOCAL_FRAME_STEP) && S4_LOCAL_FRAME_STEP
+      case WM_KILLFOCUS: if (self) self->focus_lost_ = true; break;
+#endif
       case WM_CLOSE: if (self) self->closing = true; return 0;
       case WM_SIZE: if (self) { self->width = LOWORD(b); self->height = HIWORD(b); self->resized = true; if (self->seconds_) InvalidateRect(w, nullptr, FALSE); } return 0;
       case WM_PAINT: if (self && self->seconds_) { self->paint_choice(); return 0; } break;
