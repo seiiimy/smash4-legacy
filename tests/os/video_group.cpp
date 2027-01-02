@@ -57,7 +57,29 @@ void check_output_storage() {
 #endif
 }
 
-int main() {
+int main(int argc, char** argv) {
+    const bool check_init = argc == 2 && !std::strcmp(argv[1], "--check-init");
+    if (argc != 1 && !check_init) return 2;
+    os::video_trace = [](const char* op, double, uint32_t result) {
+        std::fprintf(stderr, "Decoder rejected %s code=0x%08X\n", op, result);
+    };
+    if (check_init) {
+#ifdef S4_HAS_MF_VIDEO
+        using namespace s4_video;
+        Runtime runtime;
+        if (!runtime.active) return 1;
+        // Both packet ordering modes, no packets, speakers, files or windows.
+        for (LONGLONG mode : {-1, 0}) {
+            Decoder d{{}, {}, 0, 1920, 1080, mode};
+            if (!d.init()) return 1;
+        }
+        std::puts("PASS decoder initialization 1920x1080 NV12 both modes");
+        return 0;
+#else
+        std::fputs("SKIP build has no Media Foundation decoder\n", stderr);
+        return 77;
+#endif
+    }
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
 #endif
