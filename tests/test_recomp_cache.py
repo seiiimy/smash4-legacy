@@ -71,6 +71,8 @@ class CacheTests(unittest.TestCase):
                 facts.update(paired_math=True, paired_math_sites=9)
             if "--inline-transfers" in args:
                 facts.update(inline_transfers=True, inline_transfer_sites=5)
+            if "--single-copy" in args:
+                facts.update(single_copy=True, single_copy_sites=3)
             if "--scalar-mac" in args:
                 facts.update(scalar_mac=True, scalar_mac_sites=7, scalar_mac_wide_sites=2)
             if "--store-groups" in args:
@@ -100,7 +102,7 @@ class CacheTests(unittest.TestCase):
 
     def test_simulation_trial_identity_and_targets(self):
         switches = ["--batch-reverse", "--widened-single", "--inline-leaves", "--fold-countdowns",
-                    "--paired-math", "--inline-transfers", "--store-groups", "--scalar-mac"]
+                    "--paired-math", "--inline-transfers", "--store-groups", "--scalar-mac", "--single-copy"]
         player = self.work / "build/.s4-player-v1"
         markers = {}
         for trial, fresh in [(False, True), (True, True), (True, False), (False, True), (False, False)]:
@@ -130,6 +132,7 @@ class CacheTests(unittest.TestCase):
                     self.assertIn("Inline leaf sites: 3", report)
                     self.assertIn("Paired math sites: 9", report)
                     self.assertIn("Inline transfer sites: 5", report)
+                    self.assertIn("Single copy sites: 3", report)
                     self.assertIn("Scalar fused sites: 7", report)
                     self.assertIn("Widened scalar fused sites: 2", report)
                     self.assertIn("Store runs: 2", report)
@@ -153,7 +156,8 @@ class CacheTests(unittest.TestCase):
                       {"inline_transfers": 1}, {"inline_transfer_sites": -1},
                       {"store_groups": False}, {"store_runs": True},
                       {"grouped_stores": 3}, {"grouped_stores": 17}, {"scalar_mac": False},
-                      {"scalar_mac_sites": True}, {"scalar_mac_wide_sites": 8}):
+                      {"scalar_mac_sites": True}, {"scalar_mac_wide_sites": 8},
+                      {"single_copy": False}, {"single_copy_sites": -1}):
             with self.subTest(facts=facts):
                 self.extra_facts = facts
                 with self.assertRaisesRegex(build.Failed, "simulation options"):
