@@ -5,6 +5,7 @@
     python tools/build_game.py --game "D:/games/Smash 4.wua" --folder private/complete --full-route-build
     python tools/build_game.py --rpx "D:/update/code/cross_f.rpx" --build-only
     python tools/build_game.py --game ... --folder private/full --player --build-only
+    python tools/build_game.py --game ... --landing-player                  # offline Legacy per-seat landing controls
     python tools/build_game.py --game ... --simulation-trial                # private player and timing runners only
     python tools/build_game.py --game ... --regenerate                       # force C++ generation
     python tools/build_game.py --game ... --script input.txt --frames 3600   # with another input script
@@ -30,8 +31,10 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(1, str(ROOT))
 import check_smash4_dump  # noqa: E402
 import recomp_cache  # noqa: E402
+from sourceport import prepare_landing  # noqa: E402
 
 WINDOWS = os.name == "nt"
 EXE = ".exe" if WINDOWS else ""
@@ -148,10 +151,7 @@ def protect_inputs(folder, paths, args):
     managed = [*paths, folder / "logs", folder / ".s4-build-owner"]
     reports = folder / "evidence"
     targets = [reports / name for name in ("input.txt", "idle.txt", "report.txt")]
-    trial = folder / "build/.s4-player-trial-v1"
-    targets.append(trial)
-    if getattr(args, "player", False) or trial.exists():
-        targets.append(folder / "build/.s4-player-v1")
+    targets.extend(folder / "build" / name for name in (".s4-player-trial-v1", ".s4-player-v1"))
     targets.extend(folder / "logs" / (name + ".txt")
                    for name in ("tools", "wua", "recomp", "configure", "compile", "run1", "run2"))
     for path in [*managed, *targets]:
@@ -171,7 +171,22 @@ def protect_inputs(folder, paths, args):
                 raise Failed("input overlaps a managed output, use a separate --folder")
 
 
-def player_receipt(build, peer, image=None, player=None, *, simulation_trial=False):
+def previous_player(build):
+    """Inspect capability flags only. Never take an output path from the receipt."""
+    stamp = build / ".s4-player-v1"
+    if stamp.exists():
+        try:
+            with stamp.open("rb") as stream:
+                data = stream.read(513)
+            record = json.loads(data) if len(data) <= 512 else None
+            if isinstance(record, dict):
+                return record
+        except (ValueError, RecursionError):
+            pass  # An invalid stamp cannot activate a player.
+    return {}
+
+
+def player_receipt(build, peer, image=None, player=None, *, simulation_trial=False, landing_player=False):
     """Reserve this player build before generation, publish only an exact completed pair."""
     build.mkdir(exist_ok=True)
     record = {"pending": True}
@@ -183,10 +198,35 @@ def player_receipt(build, peer, image=None, player=None, *, simulation_trial=Fal
                   "image": recomp_cache.digest(image), "player": recomp_cache.digest(player)}
         if simulation_trial:
             record["simulation_trial"] = True
+        if landing_player:
+            record["landing_player"] = True
     with tempfile.TemporaryDirectory(dir=build) as temporary:
         stamp = pathlib.Path(temporary) / "pair"
         stamp.write_text(json.dumps(record, sort_keys=True), encoding="ascii")
         stamp.replace(build / ".s4-player-v1")
+
+
+def landing_units(gen, game, *, linked=False):
+    """Check the same two originals as CMake, including on incremental builds."""
+    overlay = game / "neutralpilot"
+    try:
+        for folder in (game, overlay):
+            if folder.is_symlink() or folder.resolve() != folder or (folder.exists() and not folder.is_dir()):
+                raise Failed("invalid landing build directory")
+        sources = (gen / "sources.txt").read_text("ascii").splitlines()
+        for name in prepare_landing.PINS:
+            output = overlay / name
+            if sources.count(name) != 1:
+                raise Failed("missing or repeated landing unit " + name)
+            for path in (gen / name, output):
+                if path.is_symlink() or path.resolve() != path or (
+                        path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
+                    raise Failed("invalid landing unit " + name)
+            expected = prepare_landing.instrument(name, (gen / name).read_bytes())
+            if linked and output.read_bytes() != expected:
+                raise Failed("stale landing adapter " + name)
+    except (OSError, ValueError) as error:
+        raise Failed("cannot verify landing units: " + str(error)) from error
 
 
 def program(args, folder, common, report):
@@ -313,6 +353,9 @@ def main():
     ap.add_argument("--build-only", action="store_true", help="stop after compiling (Task 5)")
     ap.add_argument("--player", action="store_true",
                     help="also link the local windowed player from the same generated objects, without starting it")
+    ap.add_argument("--landing-player", action="store_true",
+                    help="build the checked US v304 player for offline Legacy per-seat aerial landing. "
+                         "Implies --player --build-only. Default folder is private/landing-player.")
     ap.add_argument("--full-route-build", action="store_true",
                     help="build headless, rollback_trial and correction_cost together for full_route.py "
                          "in Release mode, implies --build-only")
@@ -322,6 +365,15 @@ def main():
     ap.add_argument("--other-file", action="store_true", help="for tests: accept a program that is not the target")
     ap.add_argument("--clean", action="store_true")
     args = ap.parse_args()
+    if args.landing_player:
+        if (not args.game or args.rpx or args.script or args.clean or args.other_file or args.boot_build
+                or args.fast or args.source_slots or args.full_route_build or args.peer_deps or args.simulation_trial
+                or args.local_hot_units or args.local_step_math or args.local_single_transfer):
+            ap.error("--landing-player requires --game and an optimized standalone build with return checks, "
+                     "without replays, source slots, route targets, peers or experimental CPU options")
+        args.player = args.build_only = True
+        if args.folder is None:
+            args.folder = ROOT / "private/landing-player"
     if args.simulation_trial:
         if (args.peer_deps or args.legacy_cpu or args.local_hot_units or args.local_step_math or
                 args.local_single_transfer or args.source_slots or args.fast):
@@ -350,6 +402,14 @@ def main():
     if local_cpu and args.boot_build:
         ap.error("local timing requires an optimized build")
     p = args.folder.resolve()
+    if args.landing_player:
+        # The launcher requires an explicit --player-build NAME in private/.
+        if (p.parent != ROOT / "private" or args.folder.absolute() != p or
+                not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9 _-]{0,63}", p.name) or p.name.endswith(" ") or
+                p.name.lower() in ("full", "launcher", "simulation-trial") or
+                re.fullmatch(r"(?i:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])", p.name) or
+                (p / "build/peers").exists() or (p / "build/.s4-player-trial-v1").exists()):
+            ap.error("--landing-player needs a separate standalone folder in private/NAME")
     if args.simulation_trial and (p in ((ROOT / "private").resolve(), (ROOT / "private/full").resolve())
                                   or (p / "build/peers").exists()):
         ap.error("--simulation-trial needs a separate folder outside the default and peer builds")
@@ -359,6 +419,9 @@ def main():
     if args.rpx and (not args.build_only or args.game):
         raise Failed("--rpx requires --build-only and cannot be combined with --game")
     protect_inputs(p, made, args)
+    previous = previous_player(p / "build")
+    if args.landing_player and ("simulation_trial" in previous or previous.get("layout") == "peer"):
+        ap.error("--landing-player cannot reuse a trial or peer player folder")
     if args.clean:
         marker = ownership(p, made, True)
         extracted = p / "dumps/cross_f.rpx"
@@ -390,15 +453,21 @@ def main():
     for tool in ("clang", "clang++", "cmake", "ninja"):
         if not shutil.which(tool):
             raise Failed("%s is not on PATH. See docs/TASK-4.md" % tool)
-    ownership(p, made, False)
+    owner = ownership(p, made, False)
+    if args.landing_player and not owner.is_file():
+        raise Failed("use a fresh folder or an owned player build for --landing-player")
     jobs = args.jobs or max(1, min((os.cpu_count() or 2) - 1, int(memory_gb() / 1.5)))
     revision = (git("rev-parse", "HEAD") or "unknown") + ("-changed" if git("status", "--porcelain", "--untracked-files=no") else "")
+    if args.landing_player and not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise Failed("--landing-player requires a clean, known revision")
     if args.full_route_build and revision.startswith("unknown"):
         raise Failed("full_route.py requires a known revision. Build from a Git checkout.")
     report = {"Date": datetime.date.today().isoformat(), "Revision": revision, "Platform": sys.platform, "Jobs": jobs}
     report["Scope"] = "other file" if args.other_file else "target update"
     report["Input"] = "RPX only" if args.rpx else "extracted titles" if args.game.is_dir() else "archive"
     report["Generated code"] = "boot build (-O0)" if args.boot_build else "optimized"
+    if args.landing_player:
+        report["Landing player"] = "offline Legacy per-seat aerial landing"
     if args.simulation_trial:
         report["Simulation trial"] = "private diagnostic, " + " ".join(TRIAL_FLAGS) + " packed-transfer mutex-pair"
     report["Source slots"] = "requested" if args.source_slots else "off"
@@ -424,7 +493,9 @@ def main():
         # invocation only builds headless, retire the trial player receipt
         # before touching generated files. Unrelated stock builds retain it.
         trial_player = build / ".s4-player-trial-v1"
-        if args.player or trial_player.exists():
+        # The special player can share an image with stock. Retire the
+        # capability even for a headless-only rebuild or layout switch.
+        if args.player or trial_player.exists() or "landing_player" in previous:
             player_receipt(build, args.peer_deps)
             if args.simulation_trial:
                 trial_player.touch()
@@ -447,6 +518,8 @@ def main():
         t = time.time()
         game = build / "game"
         project = ROOT
+        if args.landing_player:
+            landing_units(gen, game)
         if args.peer_deps:
             # The session project includes the existing engine and game_code
             # object targets under driver/. Do not compile a second guest.
@@ -460,7 +533,8 @@ def main():
                 "-DS4_LOCAL_PSQ_ZERO=OFF", "-DS4_LOCAL_PAIRED_LOAD=OFF", "-DS4_LOCAL_HEAP_TAIL=OFF",
                 "-DS4_LOCAL_PACKED_TRANSFER=" + ("ON" if args.simulation_trial else "OFF"),
                 "-DS4_LOCAL_MUTEX_PAIR=" + ("ON" if args.simulation_trial else "OFF"),
-                "-DS4_LOCAL_JUMP_TIMINGS=", "-DS4_LOCAL_FRAME_STEP=OFF", "-DS4_NEUTRAL_LANDING=OFF",
+                "-DS4_LOCAL_JUMP_TIMINGS=", "-DS4_LOCAL_FRAME_STEP=OFF",
+                "-DS4_NEUTRAL_LANDING=" + ("ON" if args.landing_player else "OFF"),
                 "-DS4_LOCAL_HOT_UNITS=" + ("ON" if local_cpu else "OFF"),
                 "-DS4_LOCAL_STEP_MATH=" + ("ON" if step_math else "OFF"),
                 "-DS4_LOCAL_SINGLE_TRANSFER=" + ("ON" if args.local_single_transfer else "OFF"),
@@ -483,6 +557,8 @@ def main():
             report["Files that do not compile"] = len(re.findall(r"^FAILED: ", text, re.M))
             errors = [line for line in text.splitlines() if "error:" in line][:10]
             raise Failed("it does not all compile:\n" + "\n".join(errors or [tail(logs / "compile.txt")]))
+        if args.landing_player:
+            landing_units(gen, game, linked=True)
         if args.full_route_build or args.player:
             runner_dir = game / "driver" if args.peer_deps else game
             artifacts = [gen / "image.bin"]
@@ -509,7 +585,7 @@ def main():
         if args.build_only:
             if args.player:
                 player_receipt(build, args.peer_deps, gen / "image.bin", runner_dir / ("play" + EXE),
-                               simulation_trial=args.simulation_trial)
+                               simulation_trial=args.simulation_trial, landing_player=args.landing_player)
             complete = True
             return 0
 

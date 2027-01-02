@@ -25,6 +25,7 @@ JUMP_SCOPES = ("Stock", "After nair", "All aerials")
 LANDING = {
     "Stock": None,
     "Auto · all aerials": "all",
+    "Saved tags · all aerials": "tags",
     "Nair · auto / auto": "auto,auto",
     "Nair · manual / auto": "manual,auto",
     "Nair · auto / manual": "auto,manual",
@@ -52,7 +53,7 @@ def run_action(obj, task, path, args, poll_pads, jump_windows=None, jump_tags=No
                gc_ports=None, gc_check=False, jump_buttons=None, control_tags=None,
                auto_landing=False, dash=None, movement=None, neutral_landing=None, stock_buffer=False, aerial_window=False,
                run_speed=False, walk_speed=False, traction=False, air_drift=False, fall_speed=False, gravity=False,
-               jump_momentum=False):
+               jump_momentum=False, tag_landing=False):
     """Use the captured fields for this action. Only Save persists them."""
     if control_tags is not None and (
             task != "local" or obj.mode != "legacy" or gc_check
@@ -60,6 +61,12 @@ def run_action(obj, task, path, args, poll_pads, jump_windows=None, jump_tags=No
             or (jump_tags is not None and (not valid_jump_tags(jump_tags)
                                           or tuple(control_tags) != tuple(jump_tags)))):
         raise Unavailable("Use the same two tags in seat order for offline Legacy and turn off controller checks.")
+    if tag_landing:
+        if task != "local" or control_tags is None or not jump_tags or stock_buffer or not aerial_window:
+            raise Unavailable("For saved landing, apply both maps and choose All aerials with matching tag buffers.")
+        # The per-seat rule controls the native scope. The standalone
+        # all-aerial switch is mutually exclusive with per-seat timing.
+        aerial_window = False
     if jump_buttons is not None and task not in ("local", "save"):
         raise Unavailable("Jump button selection applies only to offline Legacy play.")
     if (type(gc_check) is not bool or (gc_check and gc_ports is None) or
@@ -85,6 +92,8 @@ def run_action(obj, task, path, args, poll_pads, jump_windows=None, jump_tags=No
             pilot["control_tags"] = tuple(control_tags)
         if aerial_window and (stock_buffer or not pilot):
             raise Unavailable("Choose a pair of windows or tags for all-aerial jumps.")
+        if tag_landing:
+            pilot["tag_landing"] = True
         pilot.update(options)
         for key in ("dash", "movement"):
             if key in pilot:
@@ -411,7 +420,8 @@ def open_launcher(initial):
         buttons = None if pair == "x,x" else pair
         choice = LANDING[landing.get()] if task == "local" and obj.mode == "legacy" else None
         automatic = choice == "all"
-        neutral = None if automatic else choice
+        tagged = choice == "tags"
+        neutral = None if automatic or tagged else choice
         dash = dash_path if task == "local" and obj.mode == "legacy" else None
         movement = dash if dash and startup.get() else None
         run_speed = bool(dash and run_toggle.get())
@@ -425,7 +435,7 @@ def open_launcher(initial):
         def worker():
             try:
                 answer = run_action(obj, task, path, args, poll_pads, windows, names,
-                                    control_tags=maps,
+                                    control_tags=maps, tag_landing=tagged,
                                     gc_ports=local_ports, gc_check=checking, jump_buttons=buttons,
                                     auto_landing=automatic, dash=None if movement else dash,
                                     movement=movement, neutral_landing=neutral, stock_buffer=stock_buffer,
@@ -451,6 +461,8 @@ def open_launcher(initial):
             pilots.append(f"GameCube P1 = {p1}, P2 = {p2}" + (" · check on" if checking else ""))
         if automatic:
             pilots.append("experimental auto landing")
+        if tagged:
+            pilots.append("all-aerial timing from both tags")
         if neutral:
             pilots.append("neutral air P1,P2 = " + neutral)
         if dash:
