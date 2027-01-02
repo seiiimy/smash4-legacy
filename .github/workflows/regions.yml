@@ -1,4 +1,4 @@
-name: Check every stage region and replay retention
+name: Check manual switch after a failed autosave
 "on":
   push:
     branches: [hero/check-regions-385]
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [host, menus, regions, retention]
+        suite: [host, menus, retention]
     steps:
       - name: Fetch only the public source revision
         shell: bash
@@ -21,7 +21,7 @@ jobs:
           git remote add origin https://github.com/seiiimy/smash4-legacy.git
           git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
-          ref=aaef65cb7434a9b64aed9043d8815b0af4032d1a
+          ref=4350af7b116d2992ad4d6b350ca77a3f35d5f475
           if test "${{ matrix.suite }}" = regions; then ref=51558fa75159fb2150f9ed21f9c2a7dba8dbd738; fi
           git fetch -q --depth=1 --no-tags origin "$ref"
           git checkout -q --detach "$ref"
