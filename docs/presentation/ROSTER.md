@@ -3,8 +3,10 @@
 Checks that every planned fighter has at least ten whole outfits, each with its own costume, portrait and stock and a
 cleared source. It reads private files and changes nothing.
 
-It passes with made-up files, and with the 580 real outfits that [recolor.py](RECOLORS.md) makes from one dump. A private catalog
-with placeholder moves was used for that, because the real one does not exist yet.
+The earlier 580-outfit check used a private catalog with placeholder moves. [recolor.py](RECOLORS.md) with
+`--all` now keeps all 16 of Little Mac’s stock outfits. A complete export has 586 entries, including 30 Mii
+kit entries. Those kits do not add Mii slots to fighter select. Include Little Mac’s `c10` through `c15` in the
+independent catalog and regenerate older lists to include them. Adding digests to an old list preserves its slot count.
 
 ```text
 python tools/presentation/roster.py --manifest private/roster.json --content private/review --catalog private/catalog.json
