@@ -1,0 +1,32 @@
+name: Compare word forwarding against repeated guest loads
+"on":
+  push:
+    branches: [hero/check-simulation-401]
+permissions: {}
+jobs:
+  cpu:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang++, g++]
+    steps:
+      - name: Test isolated public source with synthetic inputs
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          grep -m1 'model name' /proc/cpuinfo
+          grep -qw avx2 /proc/cpuinfo
+          export PYTHONDONTWRITEBYTECODE=1
+          cd "$GITHUB_WORKSPACE"
+          python3 -I -B tests/oracle/test_reuse_words.py -v
+          python3 -I -B tests/oracle/test_reuse_words.py --native

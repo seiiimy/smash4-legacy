@@ -92,9 +92,90 @@ static inline double wide_mac(double a, double k, double b) {
 """
 
 
+# Static data flow for a single basic block. Updating memory forms, branches,
+# imports, traps and unknown instructions are barriers. Track actual address
+# dependencies, including indexed RB=0 (which reads r0) and literal RA=0.
+_WORD_READ = {"lwz", "lwzx", "lfs", "lfsx"}
+_WORD_STORE = {"stw", "stwx", "stfs", "stfsx", "psq_st", "psq_stx"}
+_WORD_RD = {"addi", "addis", "add", "subf", "mulli", "lwz", "lwzx", "lbz", "lbzx", "lhz", "lhzx"}
+_WORD_RA = {"rlwinm", "rlwimi", "rlwnm", "or", "ori", "oris", "xor", "xori", "xoris", "and"}
+_WORD_KEEP = frozenset("""
+    cmp cmpl cmpi cmpli lfs lfsx lfd lfdx psq_l psq_lx
+    fadd fadds fsub fsubs fmul fmuls fmadd fmadds fmsub fmsubs fmr frsp
+    ps_add ps_sub ps_mul ps_madd ps_msub ps_mr ps_merge00 ps_merge01 ps_merge10 ps_merge11
+""".split())
+
+
+def _word_reuse(code, labels):
+    # read address -> (PC, live address registers, intervening store PC)
+    seen, matches, stores = {}, {}, {}
+    for pc, ins in code:
+        if pc in labels:
+            seen.clear()
+        if ins is None:
+            seen.clear()
+            continue
+        op, f = ins.op, ins.f
+        if op in _WORD_STORE:
+            # Prefer a scalar reload to tracking two interfering stores.
+            seen = {k: (src, deps, pc) for k, (src, deps, prev) in seen.items() if prev is None}
+            if seen:
+                ea = ea_x(f) if op.endswith("x") else ea_d(f, "simm12" if op == "psq_st" else "simm")
+                stores[pc] = (ea, 8 if op.startswith("psq_") else 4)
+            continue
+        if op in _WORD_READ:
+            indexed = op.endswith("x")
+            ea = ea_x(f) if indexed else ea_d(f)
+            key = (op, ea)
+            if key in seen:
+                src, _, store = seen[key]
+                matches[pc] = (src, store, ea, f["rd"], op.startswith("lf"))
+            deps = {f["ra"]} if f["ra"] else set()
+            if indexed:
+                deps.add(f["rb"])
+            seen[key] = (pc, deps, None)
+        if op in _WORD_RD or op in _WORD_RA:
+            reg = f["rd" if op in _WORD_RD else "ra"]
+            seen = {k: v for k, v in seen.items() if reg not in v[1]}
+        elif op not in _WORD_KEEP:
+            seen.clear()
+
+    # One scope per connected set of live ranges. No branch target can enter
+    # after a declaration and no temporary lives across a poll or a call.
+    before, after, replace = {}, {}, {}
+    ranges = []
+    for src, end in sorted((data[0], pc) for pc, data in matches.items()):
+        if ranges and ranges[-1][1] >= src:
+            ranges[-1][1] = max(ranges[-1][1], end)
+        else:
+            ranges.append([src, end])
+    for first, last in ranges:
+        before[first] = "{ "
+        after[last] = " }"
+    for pc, (src, store, ea, rd, fp) in matches.items():
+        d = code[(src-code[0][0])//4][1].f["rd"]
+        saved = f"word_{src:x}"
+        ty, value = ("uint64_t", U0(d)) if fp else ("uint32_t", R(d))
+        after[src] = f" const {ty} {saved} = {value};"
+        guard = f"{ea} <= ppc::RAM_SIZE - 4u"
+        if store is not None:
+            addr, width = stores[store]
+            write = f"write_{store:x}"
+            before[store] = f"const uint32_t {write} = {addr}; "
+            # The store has already succeeded. Eight bytes covers all paired
+            # quantizers and W values. Fall back for mapped and wrapped ranges.
+            guard += (f" && {write} <= ppc::RAM_SIZE - {width}u"
+                      f" && ({ea} + 4u <= {write} || {write} + {width}u <= {ea})")
+        # lfs writes identical lanes. Copy the original bits even for a
+        # signaling NaN. Never replace a quantized read or a memory write.
+        dst = f"{U0(rd)} = {U1(rd)}" if fp else R(rd)
+        replace[pc] = f"if ({guard}) {{ {dst} = {saved}; }} else "
+    return before, after, replace
+
+
 class Emitter:
     def __init__(self, program, *, widened_single=False, multi_transfer=False, batch_reverse=False,
-                 adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False):
+                 adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False, reuse_words=False):
         self.p = program
         self.widened_single = widened_single
         self.multi_transfer = multi_transfer
@@ -108,6 +189,8 @@ class Emitter:
         self.adjacent_sites = {"psq_st": 0, "psq_l": 0}
         self.paired_products = paired_products
         self.product_sites = 0
+        self.reuse_words = reuse_words
+        self.reuse_sites = 0
         self.wide = set()
         self.uses_wide_mac = False
         self.used = set()        # functions named in the current file
@@ -190,6 +273,9 @@ class Emitter:
         self.leaves_by_jump = index in p.longjmp
         self.returns = sorted(a + 4 for a, i in code if i is not None and i.op == "b" and i.lk and p.branch_target(a, i.raw) in p.setjmp)
         labels.update(self.returns)
+        if self.reuse_words:
+            before, after, reuse = _word_reuse(code, labels)
+            self.reuse_sites += len(reuse)
         out = ["void %s(ppc::Context& __restrict c, uint8_t* __restrict m) {" % fname(lo)]
         if self.returns:
             out.append("  uint32_t kept = 0; for (;;) try {")
@@ -243,6 +329,8 @@ class Emitter:
                 if prefix:
                     out.append("  " + prefix)
             text = self.insn(a, i)
+            if self.reuse_words:
+                text = before.get(a, "") + reuse.get(a, "") + text + after.get(a, "")
             if self.widened_single:
                 # Update after emission. The destination may alias an input.
                 if i.op in WIDENED:

@@ -106,3 +106,28 @@ on Linux x86-64 with AVX and Clang 18. No game files are needed.
 Use a separate private output directory for opt-in builds. Keep this
 experiment off in release builds pending matched full-game replay,
 seven-step correction and timing checks.
+
+Use `--reuse-words` only for isolated comparisons. This experiment keeps the
+first successful non-updating word load within a straight-line block. A
+second lwz, lwzx, lfs or lfsx of the same kind and address can reuse the
+result if no address register changed. The first access always executes.
+A single intervening non-updating word or paired store retains its original
+position and behavior. At the second read, both ranges must be in main RAM
+and separate. Paired stores reserve eight bytes for this test regardless
+of quantization. All other cases execute the original load. Floating loads
+reuse raw widened bits. No register value persists across a control edge,
+alternate entry, call, unrecognized operation or scheduling point.
+
+The report fields `reuse_words` and `reuse_word_sites` appear only when enabled.
+Sites count potential substitutions, including ones that fall back at runtime.
+Run the following from the repository root with Python 3.12 and Clang C++20.
+
+    python -I -B tests/oracle/test_reuse_words.py -v
+    python -I -B tests/oracle/test_reuse_words.py --native
+
+The second command builds original synthetic examples twice and compares
+all registers, main RAM, partial mapped effects, page marks, faults and poll
+snapshots. It reports median time per call separately for both orders and
+overlapping inputs. Those numbers describe the synthetic examples only.
+Leave the option disabled for ordinary builds pending matched correction
+timings, replay parity and independent verification on the target hosts.
