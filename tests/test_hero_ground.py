@@ -53,6 +53,110 @@ class TestGround(unittest.TestCase):
     def row(self):
         return ground.fighter(self.dump, "fox")
 
+    def test_horizontal_is_opt_in_and_does_not_change_the_baseline(self):
+        # Reuse the synthetic PAC and command table with the two labels
+        # changed, retaining the original string offsets and reversed rows.
+        self.data[self.dump.pac] = (self.data[self.dump.pac]
+            .replace(b"C00AttackDash.omo", b"C01AttackS3.omo\0\0")
+            .replace(b"C04AttackHi4.omo", b"C03AttackS4.omo\0"))
+        for path in (self.dump.body+"motion.mtable", self.dump.body+"game.bin"):
+            for old, name in zip(self.dump.keys, (b"attacks3", b"attacks4")):
+                self.data[path] = self.data[path].replace(words(old), words(zlib.crc32(name)))
+        plain, extended = {}, {}
+        row = ground.fighter(self.dump, "fox", plain)
+        self.assertEqual(row, ground.fighter(self.dump, "fox", extended, horizontal=True))
+        self.assertNotIn("horizontal", plain["fox"])
+        summary = ground.horizontal_summary(extended)
+        self.assertFalse(summary["dispatch_verified"] or summary["gameplay_accepted"])
+        self.assertEqual(summary["default_probes"], 2)
+        self.assertNotIn("fox", json.dumps(summary))
+        for label in ("attacks3", "attacks4"):
+            self.assertEqual(summary["actions"][label], dict(default={"source_link": 1}, variants={}))
+        self.assertEqual(ground.summarize([row])["probes"], 18)
+        extended["fox"].pop("horizontal")
+        self.assertEqual(plain, extended)
+
+    def test_horizontal_cli_reports_only_counts(self):
+        argv = ["hero_ground.py", "--game", "unused", "--update", "unused", "--horizontal"]
+        with (patch.object(sys, "argv", argv), patch.object(ground.moves.roster, "course"),
+              patch.object(ground.moves.roster, "Dump", return_value=self.dump),
+              patch.object(ground.moves.roster.outfits, "NAMES", {"fox": "Fox"}),
+              patch("builtins.print") as output):
+            ground.main()
+        output.assert_called_once()
+        result = json.loads(output.call_args.args[0])
+        self.assertEqual((result["probes"], result["horizontal"]["default_probes"]), (18, 2))
+        self.assertNotIn("fox", json.dumps(result).lower())
+
+    def test_horizontal_suffixes_never_replace_default(self):
+        names = {b"fitunitbodymainc01attacks3hi.omo": [True],
+                 b"fitunitbodymainc03attacks4s.omo": [True],
+                 b"fitunitbodymainc02attacks3fast.omo": [True]}
+        ids = [zlib.crc32(s) for s in (b"attacks3hi", b"attacks4s", b"attacks3fast", b"attacks3w")]
+        commands = dict.fromkeys(ids, words(1, ground.moves.END))
+        row = ground.horizontal_sources("unit", ids, names, commands)
+        self.assertTrue(all(v["default"] == "no_exact_motion" for v in row.values()))
+        self.assertEqual(row["attacks3"]["variants"],
+                         dict(attacks3hi="source_link", attacks3w="missing_animation", attacks3fast="wrong_group"))
+        self.assertEqual(row["attacks4"]["variants"], dict(attacks4s="source_link"))
+
+    def test_separate_clip_never_counts_as_exact(self):
+        for stem, group in (("attacks3", "c01"), ("attacks4", "c03")):
+            key = zlib.crc32(stem.encode())
+            path = f"fitunitbodymain{group}{stem}s.omo".encode()
+            for header, category in ((True, "checked_header"), (None, "directory_only")):
+                items = ground.horizontal_sources("unit", [key], {path: [header]},
+                                                  {key: words(1, ground.moves.END)})
+                row = items[stem]
+                self.assertEqual(row["default"], "missing_animation")
+                self.assertEqual(row["variants"], {stem+"s": "no_exact_motion"})
+                self.assertEqual(row["split_candidate"], category)
+                report = ground.horizontal_summary({"unit": dict(horizontal=items)})
+                self.assertEqual(report["split_candidates"][stem], {category: 1})
+                self.assertFalse(report["dispatch_verified"])
+                row["default"] = "source_link"
+                with self.assertRaises(ValueError):
+                    ground.horizontal_summary({"unit": dict(horizontal=items)})
+
+    def test_split_excludes_competing_or_invalid_sources(self):
+        key, other, weak = map(zlib.crc32, (b"attacks3", b"attacks3s", b"attacks3w"))
+        name = b"fitunitbodymainc01attacks3s.omo"
+        clip, body = {name: [True]}, {key: words(1, ground.moves.END)}
+        for ids, names, scripts in (
+            ([key, key], clip, body),
+            ([key, other], clip, body),
+            ([key], clip, {**body, other: body[key]}),
+            ([key, weak], clip, body),
+            ([key], {**clip, name.replace(b"s.omo", b"sw.omo"): [True]}, body),
+            ([key], {name: [True, True]}, body),
+            ([key], {name: [False]}, body),
+            ([key], {name.replace(b"c01", b"c03"): [True]}, body),
+            ([key], {**clip, name.replace(b"s.omo", b".omo"): [False]}, body),
+            ([key], clip, {}),
+            ([key], clip, {key: words(ground.moves.END)}),
+        ):
+            items = ground.horizontal_sources("unit", ids, names, scripts)
+            self.assertNotIn("split_candidate", items["attacks3"])
+
+    def test_horizontal_evidence_stays_ambiguous(self):
+        key = zlib.crc32(b"attacks3")
+        name = b"fitunitbodymainc01attacks3.omo"
+        body = {key: words(1, ground.moves.END)}
+        for ids, names, scripts, expected in (
+            ([key, key], {name: [True]}, body, "ambiguous_motion"),
+            ([key], {name: [True, False]}, body, "ambiguous_animation"),
+            ([key], {name: [True], name.replace(b"c01", b"c02"): [True]}, body, "ambiguous_animation"),
+            ([key], {name: [False]}, body, "invalid_animation"),
+            ([key], {name: [None]}, body, "unchecked_animation"),
+            ([key], {name.replace(b"unit", b"other"): [True]}, body, "missing_animation"),
+            ([key], {name.replace(b"c01", b"c02"): [True]}, body, "wrong_group"),
+            ([key], {name: [True]}, {}, "no_body_script"),
+            ([key], {name: [True]}, {key: words(ground.moves.END)}, "invalid_body_script"),
+        ):
+            with self.subTest(expected=expected):
+                result = ground.horizontal_sources("unit", ids, names, scripts)
+                self.assertEqual(result["attacks3"]["default"], expected)
+
     def test_pair_and_separate_variants(self):
         with patch.dict(ground.VARIANTS, {"fox": {"other": "c02"}}):
             result = ground.summarize([self.row()])

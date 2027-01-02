@@ -62,6 +62,30 @@ class Reconciliation(unittest.TestCase):
         self.assertEqual(result["aerials"], 290)
         self.assertFalse(result["catalog_verified"] or result["gameplay_accepted"])
 
+    def test_horizontal_is_supplemental_and_must_match_every_fighter(self):
+        baseline = self.check()
+        actors = self.floor["fighters"]
+        for row in actors.values():
+            row["horizontal"] = {label: dict(default="missing_animation", variants={})
+                                 for label in ("attacks3", "attacks4")}
+        with self.assertRaises(ValueError):
+            self.check()
+        self.floor["summary"]["horizontal"] = audit.ground.horizontal_summary(actors)
+        result = self.check()
+        self.assertEqual(result.pop("ground_horizontal")["default_probes"], 116)
+        self.assertEqual(result, baseline)
+        sample = next(iter(actors.values()))
+        sample["horizontal"]["attacks3"]["default"] = "source_link"
+        with self.assertRaises(ValueError):
+            self.check()
+        sample["horizontal"]["attacks3"]["default"] = "missing_animation"
+        sample["horizontal"]["attacks3"]["variants"]["attacks3"] = "source_link"
+        with self.assertRaises(ValueError):
+            self.check()
+        sample.pop("horizontal")
+        with self.assertRaises(ValueError):
+            self.check()
+
     def test_absent_ground_actor(self):
         self.floor["fighters"].popitem()
         with self.assertRaises(ValueError):
