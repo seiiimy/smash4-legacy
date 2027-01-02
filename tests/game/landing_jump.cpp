@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Synthetic layout and button tests. No title or player needed.
-#include "../../runtime/driver/landing_reader.h"
+#include "../../host/boundary_motion.h"
 #include "../../runtime/driver/landing_routes.h"
 #include <cassert>
 #include <cstdio>
@@ -48,6 +48,79 @@ static auto resolve(const Ram& m, std::array<uint32_t,PLAYERS>* locations=nullpt
 }
 static auto active(const Ram& m, std::array<uint32_t,PLAYERS>* locations=nullptr) {
   return observe_active(reader(m),0x20000000,locations);
+}
+static void sample_pair(Ram m) {
+  constexpr uint32_t limit=0x20000000, posture=0x15000000, kinetic=0x16000000;
+  constexpr uint32_t offsets[]{0x2c0,0x334,0x370,0x3d8,0x430,0x488,0x4e0,0x514};
+  constexpr uint32_t stride=0x10000, other=kinetic+stride;
+  constexpr uint64_t boundary=(uint64_t{1}<<32)+19;
+  for(unsigned seat=0;seat<2;++seat) {
+    const auto owner=pool+(1-seat)*0x76b0+560;
+    const auto p=posture+seat*stride, k=kinetic+seat*stride;
+    m[owner+0x18]=m[owner+0x72e4]=p;
+    m[p]=0x10129264; m[p+0x78]=owner;
+    m[p+16]=0x80000000; m[p+20]=std::bit_cast<uint32_t>(float(seat)); m[p+24]=0;
+    m[owner+0x34]=m[owner+0x7278]=k;
+    m[k]=0x1012c5c0; m[k+4]=owner; m[k+12]=8; m[k+16]=k+24; m[k+0x120]=0;
+    for (unsigned i=0;i<8;++i) {
+      const auto source=k+offsets[i];
+      m[k+24+16*i]=source; m[k+28+16*i]=i;
+      const bool enabled=(seat ? i==3 : i==0 || i>=6);
+      m[source+24]=enabled ? 0x01000000 : 0xff;
+      if(!enabled) continue; // no component storage for disabled rows
+      m[source]=std::bit_cast<uint32_t>(float(seat));
+      const float dy=seat ? -2.f : i==7 ? -16777216.f : i==6 ? 16777216.f : 1.f;
+      m[source+4]=std::bit_cast<uint32_t>(dy);
+    }
+  }
+  const auto take=[&] {return motion::observe(reader(m),limit,boundary);};
+  const auto both=take();
+  assert(both && (*both)[0].completed==boundary && (*both)[1].completed==boundary);
+  assert((*both)[0].x==0x80000000 && (*both)[1].y==0x3f800000);
+  const auto a=host::boundary_motion((*both)[0]), b=host::boundary_motion((*both)[1]);
+  assert(a && b && a->frame==-1 && b->frame==-1);
+  assert(a->owner.handle==0x10017 && b->owner.handle==0 && b->owner.fighter.entry==1);
+  assert(a->enabled==0xc1 && a->sum(a->enabled)->y==1);
+  assert(b->enabled==8 && b->sum(b->enabled)->x==1 && b->sum(b->enabled)->y==-2);
+  host::FighterCallback cb{};
+  cb.key=b->owner;
+  cb.event.present=true;
+  assert(!host::bind_self_motion(cb,19,*b,8)); // no callback timestamp on post-step reads
+  const auto saved=m;
+  const auto invalid=[&](uint32_t at,uint32_t bad) {
+    m[at]=bad;
+    assert(!take());
+    m=saved;
+  };
+  invalid(root+40,0); // explicit vacancy cannot qualify a pair
+  invalid(other+4,pool+0x76b0+560);
+  invalid(other+12,7);
+  invalid(other+24,kinetic+offsets[0]);
+  invalid(other+28+7*16,6);
+  invalid(other+offsets[3]+4,0x7f800000);
+  invalid(posture+20,0x7fc00000);
+  invalid(posture+0x78,pool+560);
+  invalid(pool+560+0x7278,kinetic);
+  m[pool+560+0x18]=m[pool+560+0x72e4]=0xfffffffc;
+  assert(!take());
+  m=saved;
+  m.erase(other+offsets[7]+24); // missing is not disabled
+  assert(!take());
+  m[other+0x120]=0x01000000;
+  const auto gated=take();
+  assert(gated && (*gated)[1].gate && (*gated)[1].mask==0);
+  m=saved;
+  auto torn=[&](uint32_t at) {
+    if(at==other+offsets[7]+24) {
+      m[pool+0x76b0]=m[pool+0x76b0+560]=0x10018;
+    }
+    return reader(m)(at);
+  };
+  assert(!motion::observe(torn,limit,boundary));
+  const auto rebound=take();
+  assert(rebound && (*rebound)[0].a.handle==0x10018 && rebound!=both);
+  m=saved;
+  assert(take()==both);
 }
 static void at(Actor& a, unsigned age) {
   float last=0,clock=0;
@@ -254,6 +327,7 @@ int main(){
   for(auto bad:{"","1","0,","0,2,","0,00","-1,2","11,0","0,11","10,+0"," 1,2"})assert(!parse(bad));
   assert((parse("0,10")==Windows{0,10}) && (parse("10,0")==Windows{10,0}));
   const Ram ram=world();
+  sample_pair(ram);
   std::array<uint32_t,PLAYERS> clocks{};
   const auto observed=resolve(ram,&clocks);
   assert(clocks[0]==0x1400043c && clocks[1]==0x1400143c);

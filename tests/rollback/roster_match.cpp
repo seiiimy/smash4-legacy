@@ -149,11 +149,7 @@ Event tick(U j, U k, const U (&frames)[2], bool predict = false) {
 float checkJump(const Event *events, U seat, float floor, U start, U up, bool shortHop) {
     for (U k = 0; k <= up; k++) {
         const auto &b = events[k].fighters[seat];
-        need(!b.gate, "kinetic gate");
-        float dy = 0;
-        for (U i = 0; i < 8; i++)
-            if (b.mask & (1u << i))
-                dy += std::bit_cast<float>(b.slots[2 * i + 1]);
+        const float dy = vertical(b);
         const float y = std::bit_cast<float>(b.y);
         if (k < start) {
             need(b.a.status == 0 && y == floor && dy == 0, "delayed jump idle");

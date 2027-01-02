@@ -61,8 +61,20 @@ def first_difference(expected, actual):
 
 
 def dy(b):
-    require(b[12] == 0 and b[13] <= 255, "kinetic gate or mask")
-    return sum(scalar(b[15 + 2*i]) for i in range(8) if b[13] & (1 << i))
+    require(b[12] == 0 and 0 <= b[13] <= 255, "kinetic gate or mask")
+    # Reproduce both binary32 accumulators. A double-precision sum can
+    # misclassify a cancelled velocity as the first positive takeoff.
+    total = [0.0, 0.0]
+    for i in range(7, -1, -1):
+        if b[13] & (1 << i):
+            for axis in (0, 1):
+                value = total[axis] + scalar(b[14 + 2*i + axis])
+                try:
+                    total[axis] = struct.unpack(">f", struct.pack(">f", value))[0]
+                except OverflowError as exc:
+                    raise ValueError("nonfinite velocity") from exc
+                require(math.isfinite(total[axis]), "nonfinite velocity")
+    return total[1]
 
 
 def jump(b, elapsed, up, floor):
