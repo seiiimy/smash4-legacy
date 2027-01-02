@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <string>
 #include <thread>
+#include <system_error>
 #ifdef _WIN32
 #include "../../host/windows_devices.h"
 #include <mmsystem.h>
@@ -161,25 +162,48 @@ class Speakers {
 public:
 #ifdef _WIN32
   Speakers() {
-    int16_t silence[2 * sound::PAIRS]{};
-    for (int i = 0; i < 16; ++i) queue_.submit(sound::TV, silence);     // 48 ms to start with
     stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    thread_ = std::thread([this] {
-      host::windows::Output out;
-      HRESULT r = out.start(queue_);
-      if (FAILED(r)) { std::fprintf(stderr, "no sound: error %08lX\n", (unsigned long)r); return; }
-      HANDLE wake[] = {stop_, out.event()};
-      while (WaitForMultipleObjects(2, wake, FALSE, 2000) == WAIT_OBJECT_0 + 1)
-        if (FAILED(r = out.refill(queue_))) { std::fprintf(stderr, "the sound stopped: error %08lX\n", (unsigned long)r); break; }
-    });
+    if (!stop_) {
+      const DWORD code = GetLastError();
+      feed_.stop();
+      std::fprintf(stderr, "no sound: stop event error %lu\n", code);
+      return;
+    }
+    int16_t silence[2 * sound::PAIRS]{};
+    for (int i = 0; i < 16; ++i) feed_.submit(sound::TV, silence);     // 48 ms to start with
+    try {
+      thread_ = std::thread([this] {
+        host::windows::Output out;
+        HRESULT r = out.start(feed_.queue);
+        if (FAILED(r)) {
+          feed_.stop();
+          std::fprintf(stderr, "no sound: error %08lX\n", (unsigned long)r);
+          return;
+        }
+        HANDLE wake[] = {stop_, out.event()};
+        r = feed_.run([&](DWORD ms) { return WaitForMultipleObjects(2, wake, FALSE, ms); },
+                      [&](auto& queue) { return out.refill(queue); });
+        if (FAILED(r)) std::fprintf(stderr, "the sound stopped: error %08lX\n", (unsigned long)r);
+        if (feed_.checks) std::fprintf(stderr, "audio padding checks after timeout: %llu\n",
+                                      (unsigned long long)feed_.checks);
+      });
+    } catch (const std::system_error& error) {
+      feed_.stop();
+      std::fprintf(stderr, "no sound: worker creation failed (%d)\n", error.code().value());
+    }
   }
-  ~Speakers() { if (stop_) SetEvent(stop_); if (thread_.joinable()) thread_.join(); if (stop_) CloseHandle(stop_); }
-  void take(sound::Device d, const int16_t* pairs) { queue_.submit(d, pairs); }
-  uint64_t dropped() const { return queue_.dropped(); }
-  uint64_t silenced() const { return queue_.silenced(); }
+  ~Speakers() {
+    feed_.stop();
+    if (stop_) SetEvent(stop_);
+    if (thread_.joinable()) thread_.join();
+    if (stop_) CloseHandle(stop_);
+  }
+  void take(sound::Device d, const int16_t* pairs) { feed_.submit(d, pairs); }
+  uint64_t dropped() const { return feed_.dropped(); }
+  uint64_t silenced() const { return feed_.queue.silenced(); }
 
 private:
-  host::PcmPipe<> queue_;
+  host::windows::SpeakerFeed feed_;
   HANDLE stop_ = nullptr;
   std::thread thread_;
 #else

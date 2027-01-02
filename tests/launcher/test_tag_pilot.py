@@ -439,7 +439,7 @@ class TagPilot(unittest.TestCase):
                     self.assertNotIn("--legacy-jump-window", command)
                     self.assertNotIn("--legacy-jump-tags", command)
                     for key, value in ((flag, "0,10"), ("--legacy-jump-buttons", buttons),
-                                       ("--legacy-movement", str(path)), ("--legacy-gravity", "yes"),
+                                       ("--legacy-movement", str(path.resolve())), ("--legacy-gravity", "yes"),
                                        ("--legacy-jump-momentum", "yes")):
                         self.assertEqual(command.count(key), 1)
                         self.assertEqual(command[command.index(key) + 1], value)
@@ -558,6 +558,20 @@ class TagPilot(unittest.TestCase):
                 patch.object(Profile, "play_local") as play:
             window.open_launcher(self.profile)
             yield tk, buttons, play, options, choices, reference, root
+
+    def test_player_build_follows_profile_switch(self):
+        self.profile = Profile("legacy", self.profile.storage, "player229")
+        with self.mocked_window() as (_, buttons, play, *rest), patch.object(Profile, "check_player", autospec=True) as check:
+            for mode in ("vanilla", "legacy", "vanilla"):
+                buttons[window.NAME[mode]].invoke()
+                buttons["Check player"].invoke()
+                current, path = check.call_args.args
+                self.assertEqual((current.mode, current.player_build, path), (mode, "player229", self.game))
+                buttons["Play offline"].invoke()
+                if mode == "vanilla":
+                    play.assert_called_with(self.game)
+            self.assertEqual(check.call_count, 3)
+            self.assertEqual(play.call_count, 3)
 
     def test_same_tags_for_maps_and_buffers(self):
         names = ("one", "two")

@@ -101,7 +101,9 @@ def run_action(obj, task, path, args, poll_pads, jump_windows=None, jump_tags=No
                 raise Unavailable("Could not prepare both GameCube ports.")
             return obj.play_local(Path(path), gc_pads=pads, gc_check=gc_check, **pilot)
     if task == "boot":
-        return obj.boot(Path(path)) if path else "Select a WUA or title folder first."
+        if not path:
+            return "Select a WUA or title folder first."
+        return obj.check_player(Path(path)) if getattr(obj, "player_build", None) else obj.boot(Path(path))
     if task == "rollback":
         return obj.rollback()
     raise ValueError("Unknown launcher action")
@@ -111,7 +113,8 @@ def open_launcher(initial):
     import tkinter as tk
     from tkinter import filedialog, messagebox
     root = tk.Tk()
-    root.title("Smash 4 Legacy   /   Launcher")
+    build = initial.player_build
+    root.title("Smash 4 Legacy   /   Launcher" + ("   /   " + build if build else ""))
     root.configure(bg=BG)
     root.geometry("830x756")
     root.minsize(760, 726)
@@ -170,7 +173,7 @@ def open_launcher(initial):
                         highlightbackground="#315281", highlightcolor=SKY, font=("Consolas", 11), **kw)
 
     def selected():
-        return Profile(mode.get(), initial.storage)
+        return Profile(mode.get(), initial.storage, build)
 
     def show_source():
         if (use_tags.get() and control_tags is not None
@@ -502,7 +505,7 @@ def open_launcher(initial):
     content.pack(fill="both", expand=True, padx=24, pady=12)
     line = row(content)
     label(line, "Choose your game", WHITE, 17, True).pack(side="left")
-    label(line, "Legacy is the default", MINT, 10, True).pack(side="right")
+    label(line, ("Player · " + (build if len(build) <= 18 else build[:16] + "…")) if build else "Legacy is the default", MINT, 10, True).pack(side="right")
     tabs = row(content, pady=8)
     choices = {}
     for index, key in enumerate(PROFILES):
@@ -613,7 +616,7 @@ def open_launcher(initial):
     button(line, "Check peer", lambda: start("connect"), bg=MINT, fg=BG).pack(side="left", padx=(7, 0))
     line = row(panel)
     button(line, "Test local rollback", lambda: start("rollback")).pack(side="left")
-    button(line, "Check native boot", lambda: start("boot")).pack(side="left", padx=8)
+    button(line, "Check player" if build else "Check native boot", lambda: start("boot")).pack(side="left", padx=8)
     button(line, "Run peer simulation", lambda: start("session"), bg=SKY, fg=BG).pack(side="right")
     poll = tk.Checkbutton(line, text="Poll synthetic pads", variable=synthetic, fg=WHITE, bg=BAR,
                           activebackground=BAR, activeforeground=MINT, selectcolor=BG)

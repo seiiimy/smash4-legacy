@@ -149,9 +149,68 @@ struct Endpoint {
         return S_OK;
     }
 };
+
+void missed_render_event() {
+    host::windows::SpeakerFeed feed;
+    Endpoint device;
+    device.cursor = 0;
+    int16_t samples[2 * sound::PAIRS]{};
+    for (int block = 0; block < 2; ++block) {
+        for (int i = 0; i < sound::PAIRS; ++i) {
+            samples[2*i] = value(block * sound::PAIRS + i);
+            samples[2*i+1] = -samples[2*i];
+        }
+        feed.submit(sound::GAMEPAD, samples);
+        feed.submit(sound::TV, samples);
+    }
+    // A timeout with space, a late signal on a now full endpoint, another
+    // timeout while full, a real event and shutdown. No repeated PCM.
+    const DWORD wakes[]{WAIT_TIMEOUT, WAIT_OBJECT_0+1, WAIT_TIMEOUT, WAIT_OBJECT_0+1, WAIT_OBJECT_0};
+    const UINT32 room[]{80, 0, 0, 2*sound::PAIRS-80};
+    unsigned waits = 0, services = 0;
+    auto wait = [&](DWORD ms) {
+        CHECK(ms > 0 && ms < 48 && waits < 5);
+        return wakes[waits++];
+    };
+    auto refill = [&](auto& pipe) {
+        CHECK(services < 4);
+        device.wanted = room[services++];
+        HRESULT hr = host::windows::service(device, device, 480, pipe);
+        CHECK(hr == (device.wanted ? S_OK : S_FALSE));
+        return hr;
+    };
+    CHECK(feed.run(wait,refill) == S_OK && waits == 5 && services == 4 && feed.checks == 2);
+    CHECK(device.cursor == 2 * sound::PAIRS && !feed.dropped() && !feed.queue.silenced());
+    feed.submit(sound::GAMEPAD, samples);
+    feed.submit(sound::TV, samples);
+    CHECK(feed.dropped() == sound::PAIRS);
+    CHECK(feed.queue.pull(samples, 1) == 0);
+}
+
+void worker_errors() {
+    int calls = 0;
+    auto fail = [&](auto&) -> HRESULT { ++calls; return E_FAIL; };
+    host::windows::SpeakerFeed wait_error;
+    CHECK(wait_error.run([](DWORD) { SetLastError(ERROR_INVALID_HANDLE); return DWORD(WAIT_FAILED); },fail)
+          == HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE));
+    CHECK(calls == 0);
+    host::windows::SpeakerFeed refill_error;
+    CHECK(refill_error.run([](DWORD) { return DWORD(WAIT_TIMEOUT); },fail) == E_FAIL);
+    CHECK(calls == 1 && refill_error.checks == 1);
+    host::windows::SpeakerFeed closing;
+    CHECK(closing.run([&](DWORD) { closing.stop(); return DWORD(WAIT_TIMEOUT); },fail) == S_OK);
+    CHECK(calls == 1 && !closing.checks);
+    int16_t silence[2 * sound::PAIRS]{};
+    for (auto* pipe : {&wait_error, &refill_error, &closing}) {
+        pipe->submit(sound::TV, silence);
+        CHECK(pipe->dropped() == sound::PAIRS && pipe->queue.pull(silence, 1) == 0);
+    }
+}
 }
 
 int main() {
+    missed_render_event();
+    worker_errors();
     window_handoff();
     rebuild();
     host::PcmPipe<> queue;
