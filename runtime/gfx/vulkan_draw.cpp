@@ -36,6 +36,9 @@
 #include <dlfcn.h>
 #endif
 
+#if defined(S4_PRIVATE_ATTACHMENT_TRACE) && S4_PRIVATE_ATTACHMENT_TRACE
+#include "attachment_trace.h"
+#endif
 namespace gfx {
 namespace {
 // Only the result of vkQueuePresentKHR counts, never acquisition or swapchain repair.
@@ -467,6 +470,15 @@ public:
     }
     if (depth && !looks) { depth->reduced_scene = reduced(width, height); depth->drawn = true; if ((b.depth_control & 6) == 6 || (b.depth_control & 1)) depth->version = ++versions_; }
     ++draws_;
+#if defined(S4_PRIVATE_ATTACHMENT_TRACE) && S4_PRIVATE_ATTACHMENT_TRACE
+    if (attachment_trace::out) {
+      ++attachment_trace::draw;
+      for (unsigned slot = 0; slot < 8; ++slot) if (color[slot])
+        trace_color("draw", slot, *to.color[slot], *color[slot],
+                    reduced(width, height) ? scaled(width) : width,
+                    reduced(width, height) ? scaled(height) : height);
+    }
+#endif
     return true;
   }
 
@@ -708,6 +720,13 @@ public:
       i->reduced_scene = true;
     } else vkCmdClearColorImage(command_, i->image, VK_IMAGE_LAYOUT_GENERAL, &value, 1, &all);
     i->drawn = true; i->rough = false; i->version = ++versions_;
+#if defined(S4_PRIVATE_ATTACHMENT_TRACE) && S4_PRIVATE_ATTACHMENT_TRACE
+    if (attachment_trace::out) {
+      const bool small_area = divisor_ == 3 && reduced(i->width, i->height);
+      trace_color("clear", 0, c, *i, small_area ? scaled(i->width) : i->width,
+                  small_area ? scaled(i->height) : i->height);
+    }
+#endif
     return true;
   }
   // which: 1 depth, 2 stencil. Clearing one of them needs a buffer that has the other.
@@ -736,6 +755,9 @@ public:
     if (!b || !(a = find(from.card.id)) || a->format != b->format) return false;
     between(*a, VK_IMAGE_ASPECT_COLOR_BIT, *b, width, height);
     b->drawn = true; b->version = ++versions_; b->rough |= a->rough;
+#if defined(S4_PRIVATE_ATTACHMENT_TRACE) && S4_PRIVATE_ATTACHMENT_TRACE
+    if (attachment_trace::out) trace_color("copy", 0, to, *b, width, height);
+#endif
     return true;
   }
   bool copy(DepthSurface& from, ColorSurface& to, uint32_t width, uint32_t height) override {
@@ -743,6 +765,9 @@ public:
     Image *a = target(from), *b = a ? target(to, false) : nullptr;
     if (!b || !(a = find(from.card.id))) return false;
     if (!through(*a, VK_IMAGE_ASPECT_DEPTH_BIT, *b, VK_IMAGE_ASPECT_COLOR_BIT, width, height, from.pixels.kind == 1 ? 2 : 4)) return false;
+#if defined(S4_PRIVATE_ATTACHMENT_TRACE) && S4_PRIVATE_ATTACHMENT_TRACE
+    if (attachment_trace::out) trace_color("depth_copy", 0, to, *b, width, height);
+#endif
     b->drawn = true; b->version = ++versions_;
     return true;
   }
@@ -765,6 +790,12 @@ public:
     s.image.reduced_scene = compact;
     if (from->reduced_scene && !compact) expand_screen(*from, s.image);
     else between(*from, VK_IMAGE_ASPECT_COLOR_BIT, s.image, width, height);
+#if defined(S4_PRIVATE_ATTACHMENT_TRACE) && S4_PRIVATE_ATTACHMENT_TRACE
+    if (attachment_trace::out) {
+      const bool expanded = from->reduced_scene && !compact;
+      trace_color("screen", 0, c, *from, expanded ? scaled(width) : width, expanded ? scaled(height) : height, id);
+    }
+#endif
     return id;
   }
   bool read_screen(uint64_t id, std::vector<uint32_t>& rgba) override {
@@ -1653,6 +1684,38 @@ private:
     vkCmdCopyBufferToImage(command_, ring_.buffer, i.image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     stale_ = true;
   }
+#if defined(S4_PRIVATE_ATTACHMENT_TRACE) && S4_PRIVATE_ATTACHMENT_TRACE
+  // The renderer's current physical image, before shader interpretation,
+  // display scaling or conversion from a wide signed stand-in.
+  void trace_color(const char* kind, unsigned slot, const ColorSurface& c, Image& image,
+                   uint32_t width, uint32_t height, uint64_t screen = 0) {
+    if (!attachment_trace::out || attachment_trace::failed) return;
+    const uint32_t ordinal = ++attachment_trace::event;
+    const uint32_t each = image.stand_in ? 8u : color::bytes(c.s.format);
+    if (!each || !width || !height || width > image.width || height > image.height ||
+        width > UINT32_MAX / each || image.depth != 1 || image.layers != 1 ||
+        !(image.aspects & VK_IMAGE_ASPECT_COLOR_BIT)) {
+      attachment_trace::failed = true;
+      return;
+    }
+    const uint32_t key[] = {c.s.address, c.s.pitch, c.s.rows, c.s.mode, c.s.swizzle, c.s.format};
+    char identity[65]{}, values[65] = "-";
+    if (!attachment_trace::digest(reinterpret_cast<const uint8_t*>(key), sizeof key, sizeof key, 1, identity)) {
+      attachment_trace::failed = true;
+      return;
+    }
+    if (!attachment_trace::select_one || attachment_trace::select_one == ordinal) {
+      const auto* bytes = fetch(image, VK_IMAGE_ASPECT_COLOR_BIT, each);
+      if (!attachment_trace::digest(bytes, size_t(image.width) * each, width * each, height, values)) {
+        attachment_trace::failed = true;
+        return;
+      }
+    }
+    if (std::fprintf(attachment_trace::out, "E %u %s %u %u %u %u %u %u %u %u %u %llu %s %s\n",
+          ordinal, kind, attachment_trace::draw, slot, c.s.format, unsigned(image.format), image.width, image.height,
+          width, height, each, (unsigned long long)screen, identity, values) < 0) attachment_trace::failed = true;
+  }
+#endif
   const uint8_t* fetch(Image& i, VkImageAspectFlags aspect, unsigned each) {
     const uint64_t bytes = uint64_t(i.width) * i.height * each;
     if (!big_enough(back_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) return nullptr;
