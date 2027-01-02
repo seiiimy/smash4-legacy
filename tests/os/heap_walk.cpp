@@ -222,10 +222,12 @@ int main(int argc,char** argv) {
     differential();
     if (argc==1) return 0;
     if (argc!=2 || std::strcmp(argv[1],"--bench")) return 2;
-    for (Case x:std::array<Case,8>{{
+    for (Case x:std::array<Case,12>{{
         {"early",count,0,128,4,false},{"short",96,80,128,4,false},
         {"no-fit",count,count,4096,4,false},{"reverse-no-fit",count,count,4096,-4,false},
         {"late",count,count-1,128,32,false},{"reverse-late",count,0,128,-32,false},
+        {"quarter",count,count/4,128,4,false},{"three-quarter",count,3*count/4,128,4,false},
+        {"upper",count,count*7/8,128,4,false},{"low",count,count/16,128,4,false},
         {"middle",count,count/2,128,4,false},{"nearest",count,count/3,4,4,true}
     }}) measure(x);
 }

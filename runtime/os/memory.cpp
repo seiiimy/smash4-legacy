@@ -161,13 +161,7 @@ static void add_free(uint32_t heap, uint32_t start, uint32_t end) {
     }
   }
 #endif
-#ifdef S4_LOCAL_HEAP_WALK
-  // Fold the sentinel and ordered predecessor tests into one unsigned
-  // comparison. Preserve the original empty search when start is zero.
-  if (start) while (b - 1u < start - 1u) { before = b; b = scan_word(b + 12); }
-#else
   while (b && b < start) { before = b; b = scan_word(b + 12); }
-#endif
   insert_free(heap, start, end, {before, b});
 }
 uint32_t heap_create(Context& c, uint32_t at, uint32_t size, uint32_t flags) {
@@ -188,14 +182,21 @@ template<bool Back, class Accept>
 static void ordered_walk(uint32_t heap, uint32_t size, const uint32_t& best_size, Accept accept) {
   constexpr unsigned next = Back ? 8 : 12, prev = Back ? 12 : 8;
   uint32_t b = rd32(heap + H_FREE + (Back ? 4 : 0));
-  for (unsigned n = 0; n < 16; ++n) {
-    if (!b || accept(b, scan_word(b + 4))) return;
-    b = scan_word(b + next);
-  }
+  if (!b || accept(b, scan_word(b + 4))) return;
+  b = scan_word(b + next);
   if (b && b <= ppc::RAM_SIZE - 16 && heap <= ppc::RAM_SIZE - H_FREE - 8) {
     uint32_t far = rd32(heap + H_FREE + (Back ? 0 : 4));
-    // Short or dense lists do not warrant extra pointer chasing.
-    if ((Back ? b > far : far > b) && (Back ? b - far : far - b) >= 256u * 1024) {
+    if (far && far <= ppc::RAM_SIZE - 16 && (Back ? b > far : far > b)) {
+      // Prefer the single dependency chain for early fits. Start the
+      // opposite walk only for the second half of the address interval.
+      // A fragmented or unordered list can change the amount of work,
+      // never which nodes can be accepted.
+      const auto middle = (b + far) / 2;
+      while (b && (Back ? b > middle : b < middle)) {
+        if (b > ppc::RAM_SIZE - 16) break;
+        if (accept(b, scan_word(b + 4))) return;
+        b = scan_word(b + next);
+      }
       uint32_t suffix = 0, resume = 0;
       while (b && b != suffix && far && b <= ppc::RAM_SIZE - 16 && far <= ppc::RAM_SIZE - 16) {
         const auto walk = scan_word(b + next), reverse = scan_word(far + prev);
