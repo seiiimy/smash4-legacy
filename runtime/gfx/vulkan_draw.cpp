@@ -2000,6 +2000,8 @@ private:
       if (stand_in) for (size_t k = 0; k < c.pixels.size(); ++k) { const uint64_t v = to_stand_in(c.s.format, c.pixels[k]); std::memcpy(p + k * 8, &v, 8); }
       else for (size_t k = 0; k < c.pixels.size(); ++k) std::memcpy(p + k * each, &c.pixels[k], each);
       copy_in(*i, at, 0, 0, VK_IMAGE_ASPECT_COLOR_BIT, i->width, i->height);
+      // A screen reused after a reduced scene now holds the full movie.
+      if (c.movie) i->reduced_scene = false;
       i->rough = false;
       ++count_.sent; count_.sent_bytes += c.pixels.size() * each;
       c.card.stale = false; i->version = ++versions_;
