@@ -96,11 +96,13 @@ class Replays {
     ReplayStore* store = nullptr;                  // null unless a Legacy session is open
     std::string build, previous, previous_name;    // the last game, and its file once it has one
     bool automatic = false, retry_auto = false;
+    std::vector<std::string> waiting;              // earlier autosaves that the disk did not take, oldest first
     std::vector<ReplayEntry> entries;
     int row = 0;
     std::optional<Recording> picked;
 
     static constexpr char prefix[] = "replay-";
+    static constexpr size_t most_waiting = 64 << 20;    // bytes. Some hundred games. Then the oldest go
     // The number after the highest one, so an earlier game is never replaced.
     std::string next_name() const {
         constexpr size_t max_digits = 18;
@@ -140,12 +142,21 @@ public:
     // Only a failed *write* has retryable bytes. Manual mode still keeps
     // just the previous game and never forces a save when launching.
     bool pending_autosave() const { return automatic && retry_auto; }
-    // When a game ends. The build is filled in here. Without autosave it is kept until the next game ends.
+    // How many autosaves the disk has not taken. They are only in memory, so a player should know.
+    int unsaved() const { return int(waiting.size()) + pending_autosave(); }
+    // When a game ends. The build is filled in here. Without autosave it is kept until the next game ends. An autosave that
+    // failed is not replaced by the next game: it waits, and every later save takes it along, in the order of the games.
     Kept finished(Recording game) {
         if (!store) return Kept::Nothing;
         game.build = build;
         auto data = replay_file::write(game);
         if (data.empty()) return Kept::Failed;     // the game before it can still be saved
+        if (pending_autosave()) {
+            waiting.push_back(std::move(previous));
+            size_t size = 0;
+            for (const auto& w : waiting) size += w.size();
+            for (; size > most_waiting; waiting.erase(waiting.begin())) size -= waiting.front().size();
+        }
         previous = std::move(data);
         previous_name.clear();
         retry_auto = automatic;
@@ -154,6 +165,10 @@ public:
     // Any number of times: one game is one file. After a failure it can be tried again.
     Kept save_previous() {
         if (!store || previous.empty()) return Kept::Nothing;
+        for (; !waiting.empty(); waiting.erase(waiting.begin())) {
+            const auto name = next_name();
+            if (name.empty() || !store->write(name, waiting.front())) return Kept::Failed;
+        }
         if (!previous_name.empty()) return Kept::Saved;
         const auto name = next_name();
         if (name.empty() || !store->write(name, previous)) return Kept::Failed;
@@ -195,10 +210,13 @@ public:
             if (r) picked = std::move(r);
             return entries[row].state == Playable::Ready ? Event::Confirm : entries[row].state == before ? Event::None : Event::Preview;
         }
-        case MENU_NEXT:
-            if (!previous_name.empty() || save_previous() != Kept::Saved) return Event::None;
-            refresh();
+        case MENU_NEXT: {
+            if (!previous_name.empty()) return Event::None;
+            const auto before = waiting.size();
+            if (save_previous() != Kept::Saved && waiting.size() == before) return Event::None;
+            refresh();                             // also if only some of them went through
             return Event::Preview;
+        }
         case MENU_CANCEL: return Event::Back;
         }
         return Event::None;

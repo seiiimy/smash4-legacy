@@ -27,6 +27,8 @@ if (now != last) draw(now);               // two equal snapshots look the same
 | `playing` | `Place::Play` | `Game`, `Practice` or `Replay` |
 | `score`, `outcome` | Results | Wins and ties of the session, and how the last game ended |
 | `options` | Options | Each player's page, setting and value |
+| `replay_retry` | Results and stage select | The next game waits for a failed autosave, and A tries it again |
+| `unsaved_replays` | Every screen but a running game | How many autosaves are only in memory. Show it where `replay_retry` is false too |
 | `options_save_failed` | Main menu and Options | Show the retry hint while a failed write still has unsaved edits |
 | `unsaved` | Main menu and Options | Whose edits those are: `players` by seat, `rules` for the shared page, `elsewhere` for a tag that no seat holds |
 | `values` | Options | All values of each player, in the order of `presentation::options` |

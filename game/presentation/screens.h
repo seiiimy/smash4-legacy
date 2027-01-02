@@ -235,6 +235,11 @@ inline std::vector<Sprite> other_screen(const Preview& v, const ScreenInfo& info
     }
     if (v.replay_retry && (v.place == Place::Stages || v.place == Place::Results))
         p.text("Replay not saved. A retries before play.", v.place == Place::Stages ? 340 : 820, 60, 600, 34);
+    else if (v.unsaved_replays && (v.place == Place::Results || v.place == Place::Main || v.place == Place::Replays)) {
+        const auto count = std::to_string(v.unsaved_replays) + (v.unsaved_replays == 1 ? " replay" : " replays") + " not saved. ";
+        if (v.place == Place::Main) p.text(count + "Press X in Replays.", 330, 102, 480, 28);       // the corner is the options'
+        else p.text(count + (v.place == Place::Replays ? "Press X to retry." : "X in Replays retries."), 820, 60, 600, 34);
+    }
     if (v.options_save_failed && (v.place == Place::Main || v.place == Place::Options)) {
         p.text(v.place == Place::Main ? "Options not saved. Reopen Options to retry." :
                                         "Options not saved. Press B to retry.", 820, 60, 600, 34);

@@ -327,6 +327,8 @@ public:
     bool replay_retry() const {
         return (at == Place::Results || (at == Place::Stages && !practicing)) && waiting_for_replay();
     }
+    // Autosaves that are only in memory, for a warning. Only friendlies with a rotation wait for them, see replay_retry().
+    int unsaved_replays() const { return at == Place::Play ? 0 : recordings.unsaved(); }
     Replays& replays() { return recordings; }
     const Friendlies& after_game() const { return friendlies; }
     Outcome outcome() const { return result; }              // for the results. NoContest before the first game

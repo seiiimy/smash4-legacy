@@ -53,7 +53,8 @@ struct Preview {
     std::vector<ReplayRow> replays;                 // on the replay screen
     int replay = 0;                                 // the row under the cursor
     bool tag_shortcuts = false;                     // this session has named profiles
-    bool replay_retry = false;
+    bool replay_retry = false;                      // the next game waits for a failed autosave
+    int unsaved_replays = 0;                        // failed autosaves that are only in memory, also where nothing waits for them
     bool options_save_failed = false;
     Unsaved unsaved;                                // and whose, by the tags in players
     bool practice_available = false;                // uses the same rule as main menu navigation
@@ -86,6 +87,7 @@ inline Preview preview(const Menus& menus) {
     for (int i = 0; i < PORTS; ++i) out.players[i] = player_panel(i, menus.fighters().view(i));
     out.playing = menus.playing();
     out.replay_retry = menus.replay_retry();
+    out.unsaved_replays = menus.unsaved_replays();
     if (out.place == Place::Main || out.place == Place::Options) {
         out.unsaved = menus.options().unsaved(menus.fighters().tags());
         out.options_save_failed = out.unsaved.any();

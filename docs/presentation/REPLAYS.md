@@ -10,10 +10,14 @@ Pads are stored as the eight bytes that already go over the network, so record t
 |---|---|
 | Up and down | Game, newest first |
 | A | Play |
-| X | Save the previous game, if autosave did not |
+| X | Save the previous game, if autosave did not, and every autosave that failed |
 | B | Leave |
 
 - **Autosave** saves each game as it ends. Without it the last game is kept until the next one ends.
+- **An autosave that fails is not replaced by the next game.** It waits in memory, and every later save takes it along, in the
+  order of the games. Friendlies with a rotation wait for it before the next game. Everything else goes on, a tournament set
+  too, and the results, the main menu and the replay list say how many are not saved. Up to 64 MB wait, which is over a hundred
+  games of eight minutes. Then the oldest go. Closing the program loses them.
 - **One game is one file**, with the number after the highest one. An earlier file is never replaced. A failed save can be
   tried again.
 - **A file that cannot be played stays in the list** and says why: `Missing`, `Corrupt` or `OtherBuild`. Each file has a
