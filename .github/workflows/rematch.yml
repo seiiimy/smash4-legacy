@@ -23,7 +23,7 @@ jobs:
           git checkout -q --detach FETCH_HEAD
           ref=3dc2d0f890b8551dfb7d18f5ebf4edcc87598cdd
           git cat-file -e "$ref^{commit}"
-          git checkout -q --detach FETCH_HEAD
+          git checkout -q --detach "$ref"
           test "$(git rev-parse HEAD)" = "$ref"
           git log -1 --format=%H
       - name: Run isolated synthetic tests
