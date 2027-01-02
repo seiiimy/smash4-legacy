@@ -34,17 +34,18 @@ def _start_worker(rpx_path, folder):
     out_dir = pathlib.Path(folder)
 
 
-def _write_file(job, *, store_groups=False):
+def _write_file(job, *, store_groups=False, inline_transfers=False):
     # Private comparison scripts also pass the original four-field jobs.
-    if 4 <= len(job) < 11:
-        job = (*job, *([False] * (11-len(job))))
+    if 4 <= len(job) < 12:
+        job = (*job, *([False] * (12-len(job))))
     (number, first, last, widened_single, multi_transfer, batch_reverse,
-     adjacent_psq_stores, adjacent_psq_loads, paired_products, inline_leaves, fold_countdowns) = job
-    e = Emitter(program, store_groups=store_groups, widened_single=widened_single, multi_transfer=multi_transfer,
+     adjacent_psq_stores, adjacent_psq_loads, paired_products, inline_leaves, fold_countdowns, paired_math) = job
+    e = Emitter(program, widened_single=widened_single, multi_transfer=multi_transfer,
                 batch_reverse=batch_reverse, adjacent_psq_stores=adjacent_psq_stores,
                 adjacent_psq_loads=adjacent_psq_loads, paired_products=paired_products,
                 inline_leaves=inline_leaves, local_indices=range(first, last),
-                fold_countdowns=fold_countdowns)
+                fold_countdowns=fold_countdowns, paired_math=paired_math,
+                store_groups=store_groups, inline_transfers=inline_transfers)
     body, bad, own = [], [], set()
     for i in range(first, last):
         text, b = e.function(i)
@@ -59,24 +60,33 @@ def _write_file(job, *, store_groups=False):
         helper += '#include "countdown.h"\n'
     if e.uses_reverse:
         helper += '#include "reverse_words.h"\n'
-    if e.store_runs:
-        helper += '#include "store_group.h"\n'
     if any(e.adjacent_sites.values()):
         helper += '#include "adjacent_psq.h"\n'
+    if e.store_runs:
+        helper += '#include "store_group.h"\n'
+    if e.transfer_sites:
+        helper += '#include "local_packed_calls.h"\n'
+    if e.math_sites:
+        helper += '#include "paired_math.h"\n'
     if e.product_sites:
         helper += '#include "paired_products.h"\n'
     changed = write_if_changed(out_dir / name, HEAD + helper + decls + "\n" + "\n".join(body))
     result = name, changed, bad, e.float_records, e.used_imports
     counts = dict(e.adjacent_sites)
+    if inline_transfers:
+        counts["inline_transfers"] = e.transfer_sites
     if store_groups:
         counts.update(store_runs=e.store_runs, grouped_stores=e.store_count)
+    if paired_math:
+        counts["paired_math"] = e.math_sites
     if paired_products:
         counts["paired_products"] = e.product_sites
     if fold_countdowns:
         counts["countdowns"] = e.countdown_sites
     if inline_leaves:
         counts["inline_leaves"] = e.leaf_sites
-    return (*result, counts) if store_groups or e.adjacent_ops or paired_products or inline_leaves or fold_countdowns else result
+    return (*result, counts) if (e.adjacent_ops or paired_products or inline_leaves or fold_countdowns
+                                 or paired_math or store_groups or inline_transfers) else result
 
 
 def main():
@@ -92,12 +102,16 @@ def main():
                     help="experimental: batch main RAM bounds and page marks for lmw and stmw")
     ap.add_argument("--batch-reverse", action="store_true",
                     help="experimental: batch in-place locked-cache word reversals between scheduler polls")
-    ap.add_argument("--store-groups", action="store_true",
-                    help="experimental: share RAM bounds and dirty markers across adjacent scalar stores")
     ap.add_argument("--adjacent-psq-stores", action="store_true",
                     help="experimental: combine adjacent unquantized paired stores in main RAM")
     ap.add_argument("--adjacent-psq-loads", action="store_true",
                     help="experimental: combine adjacent unquantized paired loads in main RAM")
+    ap.add_argument("--inline-transfers", action="store_true",
+                    help="experimental: move two-lane RAM transfers into generated callers")
+    ap.add_argument("--store-groups", action="store_true",
+                    help="experimental: share RAM bounds and dirty markers across adjacent scalar stores")
+    ap.add_argument("--paired-math", action="store_true",
+                    help="experimental: process both lanes of paired arithmetic with one operation")
     ap.add_argument("--paired-products", action="store_true",
                     help="experimental: pack independent paired multiplies followed by a paired sum")
     ap.add_argument("--inline-leaves", action="store_true",
@@ -127,11 +141,11 @@ def main():
         if size >= args.words_per_file or i == count - 1:
             jobs.append((len(jobs), first, i + 1, args.widened_single, args.multi_transfer,
                          args.batch_reverse, args.adjacent_psq_stores, args.adjacent_psq_loads,
-                         args.paired_products, args.inline_leaves, args.fold_countdowns))
+                         args.paired_products, args.inline_leaves, args.fold_countdowns, args.paired_math))
             first, size = i + 1, 0
     # Every worker holds its own copy of the game, so the default stays small.
     n = min(args.jobs or min(4, os.cpu_count() or 1), len(jobs))
-    writer = functools.partial(_write_file, store_groups=True) if args.store_groups else _write_file
+    writer = functools.partial(_write_file, store_groups=args.store_groups, inline_transfers=args.inline_transfers)
     if n > 1:
         with multiprocessing.Pool(n, _start_worker, (args.rpx, args.out)) as pool:
             results = pool.map(writer, jobs, chunksize=1)
@@ -207,13 +221,17 @@ void register_functions();
         "imports": collections.Counter(i.module for i in rpx.imports),
         "imports_called_directly": len(set().union(*(r[4] for r in results))) if results else 0,
         "files": len(names), "files_changed": sum(r[1] for r in results), "seconds": round(time.time() - t0, 1)}
-    if args.store_groups:
-        report.update(store_groups=True, store_runs=sum(r[5]["store_runs"] for r in results),
-                      grouped_stores=sum(r[5]["grouped_stores"] for r in results))
     if args.adjacent_psq_stores:
         report.update(adjacent_psq_stores=True, adjacent_psq_store_sites=sum(r[5]["psq_st"] for r in results))
     if args.adjacent_psq_loads:
         report.update(adjacent_psq_loads=True, adjacent_psq_load_sites=sum(r[5]["psq_l"] for r in results))
+    if args.inline_transfers:
+        report.update(inline_transfers=True, inline_transfer_sites=sum(r[5]["inline_transfers"] for r in results))
+    if args.store_groups:
+        report.update(store_groups=True, store_runs=sum(r[5]["store_runs"] for r in results),
+                      grouped_stores=sum(r[5]["grouped_stores"] for r in results))
+    if args.paired_math:
+        report.update(paired_math=True, paired_math_sites=sum(r[5]["paired_math"] for r in results))
     if args.paired_products:
         report.update(paired_products=True, paired_product_sites=sum(r[5]["paired_products"] for r in results))
     if args.fold_countdowns:

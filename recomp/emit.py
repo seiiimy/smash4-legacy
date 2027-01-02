@@ -117,14 +117,19 @@ LEAF_OPS = frozenset("""
 class Emitter:
     def __init__(self, program, *, widened_single=False, multi_transfer=False, batch_reverse=False,
                  adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False,
-                 inline_leaves=False, local_indices=(), fold_countdowns=False, store_groups=False):
+                 inline_leaves=False, local_indices=(), fold_countdowns=False, paired_math=False,
+                 store_groups=False, inline_transfers=False):
         self.p = program
+        self.paired_math = paired_math
+        self.math_sites = 0
         self.widened_single = widened_single
         self.multi_transfer = multi_transfer
         self.batch_reverse = batch_reverse
         self.uses_reverse = False
         self.store_groups = store_groups
         self.store_runs = self.store_count = 0
+        self.inline_transfers = inline_transfers
+        self.transfer_sites = 0
         self.adjacent_ops = set()
         if adjacent_psq_stores:
             self.adjacent_ops.add("psq_st")
@@ -519,7 +524,11 @@ class Emitter:
         if op == "stfiwx": return "ppc::st32(c, m, %s, (uint32_t)%s);" % (ea_x(f), U0(f["fs"]))
         if op.startswith("psq_"):
             x = op.rstrip("u").endswith("x") or op.endswith("ux")
-            fn = "ppc::psq_load" if op[4] == "l" else "ppc::psq_store"
+            if self.inline_transfers and not f["w"]:
+                self.transfer_sites += 1
+                fn = "ppc::local_pair_load" if op[4] == "l" else "ppc::local_pair_store"
+            else:
+                fn = "ppc::psq_load" if op[4] == "l" else "ppc::psq_store"
             if op.endswith("u") or op.endswith("ux"):
                 ea = "%s + %s" % (ra, rb) if x else "%s %s" % (ra, imm(f["simm12"]))
                 return "{ const uint32_t ea = %s; %s(c, m, ea, %d, %d, %d); %s = ea; }" % (ea, fn, f["fd"], f["w"], f["i"], ra)
@@ -648,6 +657,17 @@ class Emitter:
         singles = lambda x, y: pair("ppc::fs(c, %s)" % x, "ppc::fs(c, %s)" % y)
         moved = lambda x, y: "{ const uint64_t x = %s, y = %s; %s = x; %s = y; }" % (x, y, U0(d), U1(d))
         kind = op[3:]
+        if self.paired_math and kind in ("add", "sub", "mul", "muls0", "muls1",
+                                         "madd", "msub", "nmadd", "nmsub", "madds0", "madds1"):
+            self.math_sites += 1
+            lane = int(kind[-1]) if kind.endswith(("s0", "s1")) else -1
+            operation = (kind[:-2] if lane >= 0 else kind).capitalize()
+            known = "true" if k in self.wide and kind not in ("add", "sub") else "false"
+            # Never read unused register fields, including on the scalar fallback.
+            right = a if operation == "Mul" else b
+            factor = a if operation in ("Add", "Sub") else k
+            return (f"ppc::paired_math<ppc::PairMath::{operation}, {lane}, {known}>"
+                    f"(c, c.f[{d}], c.f[{a}], c.f[{right}], c.f[{factor}]);")
         if kind in ("add", "sub", "div"):
             return singles("ppc::%s(%s, %s)" % (kind, A0, B0), "ppc::%s(%s, %s)" % (kind, A1, B1))
         if kind in ("mul", "muls0", "muls1"):

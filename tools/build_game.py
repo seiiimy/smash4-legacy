@@ -271,12 +271,13 @@ def program(args, folder, common, report):
     return rpx
 
 
-TRIAL_FLAGS = ("--batch-reverse", "--widened-single", "--inline-leaves", "--fold-countdowns")
+TRIAL_FLAGS = ("--batch-reverse", "--widened-single", "--inline-leaves", "--fold-countdowns",
+               "--paired-math", "--inline-transfers", "--store-groups")
 
 
 def generation_matches(facts, trial):
     # Older stock reports lack optional keys. The trial needs positive
-    # identification of all four passes, even on a verified receipt hit.
+    # identification of every pass, even on a verified receipt hit.
     if any(facts.get(key, False) is not trial for key in (x[2:].replace("-", "_") for x in TRIAL_FLAGS)):
         return False
     # Other optional passes are outside both supported sets. Require a
@@ -288,11 +289,13 @@ def generation_matches(facts, trial):
         value = facts.get(key, 0)
         if type(value) is not int or value:
             return False
-    for key in ("inline_leaf_sites", "countdown_sites"):
+    for key in ("inline_leaf_sites", "countdown_sites", "paired_math_sites", "inline_transfer_sites",
+                "store_runs", "grouped_stores"):
         sites = facts.get(key, None if trial else 0)
         if type(sites) is not int or sites < 0 or (not trial and sites):
             return False
-    return True
+    runs = facts.get("store_runs", 0)
+    return 2 * runs <= facts.get("grouped_stores", 0) <= 8 * runs
 
 
 def generate(rpx, gen, log, jobs, report, force=False, *, simulation_trial=False):
@@ -511,6 +514,10 @@ def main():
         if args.simulation_trial:
             report["Inline leaf sites"] = facts["inline_leaf_sites"]
             report["Countdown sites"] = facts["countdown_sites"]
+            report["Paired math sites"] = facts["paired_math_sites"]
+            report["Inline transfer sites"] = facts["inline_transfer_sites"]
+            report["Store runs"] = facts["store_runs"]
+            report["Grouped stores"] = facts["grouped_stores"]
         for k in ("functions", "instructions", "files"):
             report["Generated " + k] = facts.get(k)
         step("2. " + report["Recompiler"], t)
@@ -529,6 +536,7 @@ def main():
         if run(["cmake", "-S", project, "-B", game, *common, "-DS4_GENERATED=" + gen.as_posix(), "-DS4_REVISION=" + revision,
                 "-DS4_BOOT_BUILD=" + ("ON" if args.boot_build else "OFF"),
                 "-DS4_PAGE_DIGEST_MODE=" + args.page_digests.upper(), "-DS4_PROFILE_SLICES=OFF",
+                "-DS4_TRACE_WAITS=OFF", "-DS4_PRIVATE_ATTACHMENT_TRACE=OFF",
                 "-DS4_LOCAL_PGO=OFF", "-DS4_LOCAL_PROFILE=",
                 "-DS4_LOCAL_PSQ_ZERO=OFF", "-DS4_LOCAL_PAIRED_LOAD=OFF", "-DS4_LOCAL_HEAP_TAIL=OFF",
                 "-DS4_LOCAL_PACKED_TRANSFER=" + ("ON" if args.simulation_trial else "OFF"),
