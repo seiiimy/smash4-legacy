@@ -118,7 +118,8 @@ class Emitter:
     def __init__(self, program, *, widened_single=False, multi_transfer=False, batch_reverse=False,
                  adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False,
                  inline_leaves=False, local_indices=(), fold_countdowns=False, paired_math=False,
-                 store_groups=False, inline_transfers=False, scalar_mac=False, single_copy=False):
+                 store_groups=False, inline_transfers=False, scalar_mac=False, single_copy=False,
+                 indexed_singles=False):
         self.p = program
         self.paired_math = paired_math
         self.math_sites = 0
@@ -147,6 +148,8 @@ class Emitter:
         self.uses_wide_mac = False
         self.scalar_mac = scalar_mac
         self.single_copy = single_copy
+        self.indexed_singles = indexed_singles
+        self.indexed_sites = 0
         self.copy_sites = 0
         self.scalar_sites = self.scalar_wide_sites = 0
         self.used = set()        # functions named in the current file
@@ -289,6 +292,39 @@ class Emitter:
         return (f'ppc::try_paired_products<{reverse}>(c, {d}, {e}, {z["fd"]}, '
                 f'{x["fa"]}, {x["fc"]}, {y["fa"]}, {y["fc"]})')
 
+    @staticmethod
+    def _indexed_pair(code, pos, labels):
+        # Evaluate the second address without committing a rotate before
+        # the first load succeeds. The temporaries also handle dependencies
+        # and repeated destinations (including r0 as a real index).
+        first = code[pos][1]
+        if first.raw & 1:
+            return None
+        values = {}
+        setup, commit = [], []
+        for addr, op in code[pos+1:pos+4]:
+            if addr in labels or op is None or op.raw & 1:
+                return None
+            f = op.f
+            if op.op == "lfsx":
+                d, e = first.f["fd"], f["fd"]
+                if d == e:
+                    return None
+                b = values.get(f["rb"], R(f["rb"]))
+                if f["ra"]:
+                    b = f'({values.get(f["ra"], R(f["ra"]))} + {b})'
+                test = f"ppc::indexed_singles(c, m, {ea_x(first.f)}, {b}, {d}, {e})"
+                return setup, test, commit
+            if op.op != "rlwinm":
+                return None
+            src = values.get(f["rs"], R(f["rs"]))
+            name = f"index{len(setup)}"
+            bits = hexs(mask(f["mb"], f["me"]))
+            setup.append(f'const uint32_t {name} = std::rotl({src}, {f["sh"]}) & {bits};')
+            values[f["ra"]] = name
+            commit.append(f'{R(f["ra"])} = {name};')
+        return None
+
     # ---- one function ----
     def function(self, index):
         self.wide.clear()
@@ -330,6 +366,27 @@ class Emitter:
                     bad.append(a)
                 out.append("  ppc::fatal(c, \"undecodable instruction\", %s);" % hexs(a))
                 continue
+            if self.indexed_singles and i.op == "lfsx":
+                pair = self._indexed_pair(code, (a-lo)//4, labels)
+                if pair:
+                    self.indexed_sites += 1
+                    setup, test, commit = pair
+                    out.append("  {")
+                    out.extend("    " + stmt for stmt in setup)
+                    if commit:
+                        out.append(f"    if ({test}) {{")
+                        out.extend("      " + stmt for stmt in commit)
+                        out.append("    } else {")
+                    else:
+                        out.append(f"    if (!{test}) {{")
+                    for addr, op in [(a, i)] + [next(instructions) for _ in range(len(setup)+1)]:
+                        out.append("      " + self.insn(addr, op))
+                        if self.widened_single and op.op == "lfsx":
+                            self.wide.add(op.f["fd"])
+                        last = op
+                    out.append("    }")
+                    out.append("  }")
+                    continue
             if (self.paired_products and i.op == "ps_mul" and a + 8 < hi
                     and a + 4 not in labels and a + 8 not in labels):
                 pos = (a-lo)//4
