@@ -16,7 +16,45 @@ static void take(uint32_t m, uint32_t count) {
   wr(m + 0x1C, self().handle);
   wr(m + 0x20, count);
 }
+#if defined(S4_LOCAL_MUTEX_PAIR) && S4_LOCAL_MUTEX_PAIR
+// A plain owner/count pair in one main-RAM page. The guest runs on
+// one host thread. Neither original word access yields or calls the
+// guest. Keep all other memory, waits and recursive changes scalar.
+template<bool Unlock>
+static S4_HOT bool mutex_pair(uint32_t m) {
+  constexpr uint32_t page = 1u << ppc::PAGE_SHIFT;
+  if (m > ppc::RAM_SIZE - 0x24u || (m & 3u)) return false;
+  const uint32_t at = m + 0x1Cu;
+  if ((at & (page - 1u)) > page - 8u) return false;
+  const uint32_t me = sched::running_handle();
+  if (!me) return false;
+  const uint64_t owned = ppc::swapped((uint64_t(me) << 32) | uint64_t(1));
+  auto* const pair = ppc::g_memory + at;
+  if constexpr (Unlock) {
+    uint64_t current;
+    std::memcpy(&current, pair, sizeof current);
+    if (current != owned) return false;
+  } else {
+    uint32_t owner;
+    std::memcpy(&owner, pair, sizeof owner);
+    if (owner) return false;
+  }
+  const uint64_t next = Unlock ? 0 : owned;
+  std::memcpy(pair, &next, sizeof next);
+  ppc::g_dirty[at >> ppc::PAGE_SHIFT] = 1;
+#ifdef S4_TEST_MUTEX_PAIR
+  extern void observe_mutex_pair(bool unlock);
+  observe_mutex_pair(Unlock);
+#endif
+  // The awakened waiter may acquire immediately. No write after wake.
+  if constexpr (Unlock) sched::wake(m);
+  return true;
+}
+#endif
 void mutex_lock(uint32_t m) {
+#if defined(S4_LOCAL_MUTEX_PAIR) && S4_LOCAL_MUTEX_PAIR
+  if (mutex_pair<false>(m)) return;
+#endif
   if (rd(m + 0x1C) == self().handle) wr(m + 0x20, rd(m + 0x20) + 1);
   else take(m, 1);
 }
@@ -28,6 +66,9 @@ bool mutex_try(uint32_t m) {
 }
 static void release(uint32_t m) { wr(m + 0x1C, 0); wr(m + 0x20, 0); sched::wake(m); }
 void mutex_unlock(uint32_t m) {
+#if defined(S4_LOCAL_MUTEX_PAIR) && S4_LOCAL_MUTEX_PAIR
+  if (mutex_pair<true>(m)) return;
+#endif
   if (rd(m + 0x1C) != self().handle) return;
   const uint32_t n = rd(m + 0x20) - 1;
   if (n) wr(m + 0x20, n); else release(m);

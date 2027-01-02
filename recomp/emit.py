@@ -83,18 +83,41 @@ PRESERVE = frozenset("""
 # This helper is included only in units using the optional specialization.
 WIDE_MAC = """
 template<bool subtract>
-static inline double wide_mac(double a, double k, double b) {
-  const double addend = subtract ? -b : b;
-  const double r = std::fma(a, k, addend);
-  if (S4_LIKELY(r == r && (ppc::bits(r) & 0x1FFFFFFFull) != 0x10000000ull)) return r;
-  return r == r ? ppc::fix_tie(r, a, k, addend) : ppc::nan_result(a, b, k);
+static S4_RARE double exceptional_mac(const ppc::Context& c, double a, double k, double b) {
+  return ppc::fs(c, subtract ? ppc::msubs(a, k, b) : ppc::madds(a, k, b));
+}
+template<bool subtract>
+static inline double wide_mac(const ppc::Context& c, double a, double k, double b) {
+  // k came from a single, so f25(k) == k. Fuse the two exceptional
+  // paths of madds/msubs and fs. Drop only the sign bit for the test.
+  const double r = std::fma(a, k, subtract ? -b : b);
+  const uint64_t bits = ppc::bits(r), mag = bits << 1;
+  constexpr uint64_t tiny = uint64_t(1023 - 126) << 53, inf = uint64_t(2047) << 53;
+  // Unsigned wrap includes both exact zeros. Tiny nonzero results need
+  // FPSCR.NI, halfway values need the residue, and NaNs need original inputs.
+  const unsigned ordinary = (mag - 1 >= tiny - 1);
+  if (S4_LIKELY(ordinary & (mag < inf) & ((bits & 0x1FFFFFFFull) != 0x10000000ull)))
+    return (double)(float)r;
+  return exceptional_mac<subtract>(c, a, k, b);
 }
 """
 
 
+# Small integer leaves and ordinary register/memory accessors. All use
+# the regular instruction emitter, including fault paths and record bits.
+# No calls, jumps, polls, special registers or rounding specializations.
+LEAF_OPS = frozenset("""
+    addi addis add subf neg or ori oris xor xori xoris and andi_rc andis_rc
+    rlwinm rlwimi extsb extsh cntlzw cmp cmpi cmpl cmpli
+    lwz lbz lhz lha stw stb sth lwzx lbzx lhzx lhax stwx stbx sthx
+    lfs lfd stfs stfd
+""".split())
+
+
 class Emitter:
     def __init__(self, program, *, widened_single=False, multi_transfer=False, batch_reverse=False,
-                 adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False):
+                 adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False,
+                 inline_leaves=False, local_indices=()):
         self.p = program
         self.widened_single = widened_single
         self.multi_transfer = multi_transfer
@@ -108,6 +131,9 @@ class Emitter:
         self.adjacent_sites = {"psq_st": 0, "psq_l": 0}
         self.paired_products = paired_products
         self.product_sites = 0
+        self.inline_leaves = inline_leaves
+        self.local_indices = local_indices
+        self.leaf_sites = 0
         self.wide = set()
         self.uses_wide_mac = False
         self.used = set()        # functions named in the current file
@@ -281,6 +307,24 @@ class Emitter:
             return "%s(c, m);" % fname(t)
         return "ppc::call(c, m, %s);" % hexs(t)     # not code we know: the runtime reports it
 
+    def _linked(self, t):
+        """Expose a short cross-unit body at a direct link, keeping LR and return checks."""
+        p = self.p
+        if not self.inline_leaves or t in p.rpx.import_at or t not in p.is_start or t in p.setjmp:
+            return self._go(t)
+        i = p.index_of(t)
+        if (i is None or i in self.local_indices or i in p.longjmp or p.entries.get(i)
+                or p.switch.get(i) or p.start[i] != t):
+            return self._go(t)
+        end = p.end[i]
+        if end - t not in (4, 8, 12, 16, 20) or p.word(end - 4) != 0x4E800020:  # plain blr
+            return self._go(t)
+        body = [(a, decode(a, p.word(a))) for a in range(t, end - 4, 4)]
+        if any(op is None or op.op not in LEAF_OPS for _, op in body):
+            return self._go(t)
+        self.leaf_sites += 1
+        return "{ " + " ".join(self.insn(a, op) for a, op in body) + " }"
+
     def _call(self, a, target):
         return "c.lr = %s; %s ppc::returned(c, %s);" % (hexs(a + 4), target, hexs(a + 4))
 
@@ -313,7 +357,7 @@ class Emitter:
                 return "c.lr = %s;" % hexs(t)
             if t in self.p.setjmp:
                 return "kept = c.r[1]; " + self._call(a, self._go(t))
-            return self._call(a, self._go(t))
+            return self._call(a, self._linked(t))
         if op == "bc":
             t = self.p.branch_target(a, i.raw)
             if not i.lk:
@@ -321,7 +365,7 @@ class Emitter:
             # LR is written whether or not the branch is taken
             if t == a + 4:
                 return self._if(f, ";") + " c.lr = %s;" % hexs(t)
-            return "c.lr = %s; " % hexs(a + 4) + self._if(f, self._go(t) + " ppc::returned(c, %s);" % hexs(a + 4))
+            return "c.lr = %s; " % hexs(a + 4) + self._if(f, self._linked(t) + " ppc::returned(c, %s);" % hexs(a + 4))
         if op == "bclr":
             if i.lk:
                 return "{ const uint32_t t = c.lr & ~3u; c.lr = %s; %s }" % (hexs(a + 4), self._if(f, "ppc::call(c, m, t);"))
@@ -495,11 +539,13 @@ class Emitter:
             rhs = factor if k in self.wide else "ppc::f25(%s)" % factor
             return "ppc::mul(%s, %s)" % (left, rhs)
 
-        def mac(fn, one):
+        def mac(fn, one, left, factor, right):
             if one and k in self.wide:
                 self.uses_wide_mac = True
-                return "wide_mac<true>" if fn == "ppc::msub" else "wide_mac<false>"
-            return fn + ("s" if one else "")
+                sub = "true" if fn == "ppc::msub" else "false"
+                return "wide_mac<%s>(c, %s, %s, %s)" % (sub, left, factor, right)
+            x = "%s(%s, %s, %s)" % (fn + ("s" if one else ""), left, factor, right)
+            return "ppc::%s(c, %s)" % ("fs" if one else "fd", x)
 
         arith = {"fadd": (A0, B0), "fsub": (A0, B0), "fmul": (A0, C0), "fdiv": (A0, B0)}
         if op in arith:
@@ -511,8 +557,7 @@ class Emitter:
         if op[0] == "f" and op.rstrip("s")[1:] in MADD:
             one = op.endswith("s")
             fn, neg = MADD[op.rstrip("s")[1:]]
-            x = "%s(%s, %s, %s)" % (mac(fn, one), A0, C0, B0)
-            x = "ppc::%s(c, %s)" % ("fs" if one else "fd", x)
+            x = mac(fn, one, A0, C0, B0)
             x = "%s(%s)" % (neg, x) if neg else x
             return both(x) if one else "%s = %s;" % (D0, x)
         if op == "fres": return both("ppc::fres(%s)" % B0)
@@ -551,8 +596,8 @@ class Emitter:
         if kind in MADD or kind in ("madds0", "madds1"):
             c0, c1 = (C0, C1) if kind in MADD else (C0, C0) if kind == "madds0" else (C1, C1)
             fn, neg = MADD.get(kind, MADD["madd"])
-            helper = mac(fn, True)
-            x, y = ("ppc::fs(c, %s(%s, %s, %s))" % ((helper,) + t) for t in ((A0, c0, B0), (A1, c1, B1)))
+            x = mac(fn, True, A0, c0, B0)
+            y = mac(fn, True, A1, c1, B1)
             return pair("%s(%s)" % (neg, x) if neg else x, "%s(%s)" % (neg, y) if neg else y)
         if kind == "sum0": return singles("ppc::add(%s, %s)" % (A0, B1), C1)
         if kind == "sum1": return singles(C0, "ppc::add(%s, %s)" % (A0, B1))

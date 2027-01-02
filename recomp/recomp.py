@@ -36,13 +36,14 @@ def _start_worker(rpx_path, folder):
 
 def _write_file(job):
     # Private comparison scripts also pass the original four-field jobs.
-    if 4 <= len(job) < 9:
-        job = (*job, *([False] * (9-len(job))))
+    if 4 <= len(job) < 10:
+        job = (*job, *([False] * (10-len(job))))
     (number, first, last, widened_single, multi_transfer, batch_reverse,
-     adjacent_psq_stores, adjacent_psq_loads, paired_products) = job
+     adjacent_psq_stores, adjacent_psq_loads, paired_products, inline_leaves) = job
     e = Emitter(program, widened_single=widened_single, multi_transfer=multi_transfer,
                 batch_reverse=batch_reverse, adjacent_psq_stores=adjacent_psq_stores,
-                adjacent_psq_loads=adjacent_psq_loads, paired_products=paired_products)
+                adjacent_psq_loads=adjacent_psq_loads, paired_products=paired_products,
+                inline_leaves=inline_leaves, local_indices=range(first, last))
     body, bad, own = [], [], set()
     for i in range(first, last):
         text, b = e.function(i)
@@ -61,9 +62,12 @@ def _write_file(job):
         helper += '#include "paired_products.h"\n'
     changed = write_if_changed(out_dir / name, HEAD + helper + decls + "\n" + "\n".join(body))
     result = name, changed, bad, e.float_records, e.used_imports
+    counts = dict(e.adjacent_sites)
     if paired_products:
-        return (*result, dict(e.adjacent_sites, paired_products=e.product_sites))
-    return (*result, e.adjacent_sites) if e.adjacent_ops else result
+        counts["paired_products"] = e.product_sites
+    if inline_leaves:
+        counts["inline_leaves"] = e.leaf_sites
+    return (*result, counts) if e.adjacent_ops or paired_products or inline_leaves else result
 
 
 def main():
@@ -85,6 +89,8 @@ def main():
                     help="experimental: combine adjacent unquantized paired loads in main RAM")
     ap.add_argument("--paired-products", action="store_true",
                     help="experimental: pack independent paired multiplies followed by a paired sum")
+    ap.add_argument("--inline-leaves", action="store_true",
+                    help="experimental: inline small direct leaf calls across generated units")
     args = ap.parse_args()
     t0 = time.time()
     folder = pathlib.Path(args.out)
@@ -108,7 +114,7 @@ def main():
         if size >= args.words_per_file or i == count - 1:
             jobs.append((len(jobs), first, i + 1, args.widened_single, args.multi_transfer,
                          args.batch_reverse, args.adjacent_psq_stores, args.adjacent_psq_loads,
-                         args.paired_products))
+                         args.paired_products, args.inline_leaves))
             first, size = i + 1, 0
     # Every worker holds its own copy of the game, so the default stays small.
     n = min(args.jobs or min(4, os.cpu_count() or 1), len(jobs))
@@ -193,6 +199,8 @@ void register_functions();
         report.update(adjacent_psq_loads=True, adjacent_psq_load_sites=sum(r[5]["psq_l"] for r in results))
     if args.paired_products:
         report.update(paired_products=True, paired_product_sites=sum(r[5]["paired_products"] for r in results))
+    if args.inline_leaves:
+        report.update(inline_leaves=True, inline_leaf_sites=sum(r[5]["inline_leaves"] for r in results))
     (folder / "report.json").write_text(json.dumps(report, indent=1))
     for k, v in report.items():
         if isinstance(v, list):
