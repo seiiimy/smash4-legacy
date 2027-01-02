@@ -118,7 +118,7 @@ class Emitter:
     def __init__(self, program, *, widened_single=False, multi_transfer=False, batch_reverse=False,
                  adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False,
                  inline_leaves=False, local_indices=(), fold_countdowns=False, paired_math=False,
-                 store_groups=False, inline_transfers=False, scalar_mac=False):
+                 store_groups=False, inline_transfers=False, scalar_mac=False, single_copy=False):
         self.p = program
         self.paired_math = paired_math
         self.math_sites = 0
@@ -146,10 +146,38 @@ class Emitter:
         self.wide = set()
         self.uses_wide_mac = False
         self.scalar_mac = scalar_mac
+        self.single_copy = single_copy
+        self.copy_sites = 0
         self.scalar_sites = self.scalar_wide_sites = 0
         self.used = set()        # functions named in the current file
         self.used_imports = set()
         self.float_records = 0   # fadd. and friends: they read status bits we do not track
+
+    def _single_copy(self, code, pos, labels):
+        # Require a following in-function instruction for the successful exit.
+        if pos + 5 >= len(code) or any(pc in labels for pc, _ in code[pos+1:pos+5]):
+            return None
+        ops = [i for _, i in code[pos:pos+5]]
+        if [i.op if i else None for i in ops] != ["lfsu", "addi", "cmpli", "stfsu", "bc"]:
+            return None
+        load, inc, cmp, store, branch = ops
+        src, dst, index = load.f["ra"], store.f["ra"], inc.f["rd"]
+        if 0 in (src, dst, index) or len({src, dst, index}) != 3:
+            return None
+        if (load.f["simm"] != 4 or store.f["simm"] != 4 or load.f["fd"] != store.f["fd"]
+                or inc.f["ra"] != index or inc.f["simm"] != 1):
+            return None
+        limit = cmp.f["uimm"]
+        # All five bits above RA must be zero (CR0, reserved bit, 32-bit compare).
+        if cmp.f["rd"] or cmp.f["ra"] != index or not 4 <= limit <= 64:
+            return None
+        if branch.raw != 0x4180fff0 or self.p.branch_target(code[pos+4][0], branch.raw) != code[pos][0]:
+            return None
+        exit_pc = code[pos+5][0]
+        labels.add(exit_pc)
+        self.copy_sites += 1
+        return (f"if (ppc::single_copy<{limit}>(c, m, {R(src)}, {R(dst)}, {R(index)}, "
+                f"c.f[{load.f['fd']}])) goto L_{exit_pc:08X};")
 
     def _countdown_prefix(self, code, pos, labels):
         # addic. rD,rD,-k ; bge cr0,.-4. Match BO, BI, AA and LK exactly.
@@ -327,6 +355,11 @@ class Emitter:
                         # execution continues, including on the scalar path.
                         self.wide.update((i.f["fd"], last.f["fd"]))
                     continue
+            if self.single_copy and a in labels and i.op == "lfsu":
+                fast = self._single_copy(code, (a - lo) // 4, labels)
+                if fast:
+                    # Emit every original instruction, including its poll, on refusal.
+                    out.append("  " + fast)
             if self.fold_countdowns and a in labels and i.op == "addic_rc":
                 prefix = self._countdown_prefix(code, (a - lo) // 4, labels)
                 if prefix:

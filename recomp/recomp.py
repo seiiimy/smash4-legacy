@@ -34,7 +34,7 @@ def _start_worker(rpx_path, folder):
     out_dir = pathlib.Path(folder)
 
 
-def _write_file(job, *, store_groups=False, inline_transfers=False, scalar_mac=False):
+def _write_file(job, *, store_groups=False, inline_transfers=False, scalar_mac=False, single_copy=False):
     # Private comparison scripts also pass the original four-field jobs.
     if 4 <= len(job) < 12:
         job = (*job, *([False] * (12-len(job))))
@@ -45,7 +45,8 @@ def _write_file(job, *, store_groups=False, inline_transfers=False, scalar_mac=F
                 adjacent_psq_loads=adjacent_psq_loads, paired_products=paired_products,
                 inline_leaves=inline_leaves, local_indices=range(first, last),
                 fold_countdowns=fold_countdowns, paired_math=paired_math,
-                store_groups=store_groups, inline_transfers=inline_transfers, scalar_mac=scalar_mac)
+                store_groups=store_groups, inline_transfers=inline_transfers, scalar_mac=scalar_mac,
+                single_copy=single_copy)
     body, bad, own = [], [], set()
     for i in range(first, last):
         text, b = e.function(i)
@@ -56,6 +57,8 @@ def _write_file(job, *, store_groups=False, inline_transfers=False, scalar_mac=F
     decls = "".join("void %s(ppc::Context&, uint8_t*);\n" % fname(a) for a in sorted(e.used | own))
     name = "code_%04d.cpp" % number
     helper = WIDE_MAC if e.uses_wide_mac else ""
+    if e.copy_sites:
+        helper += '#include "single_copy.h"\n'
     if e.scalar_sites:
         helper += '#include "scalar_mac.h"\n'
     if e.countdown_sites:
@@ -85,12 +88,14 @@ def _write_file(job, *, store_groups=False, inline_transfers=False, scalar_mac=F
         counts["paired_products"] = e.product_sites
     if fold_countdowns:
         counts["countdowns"] = e.countdown_sites
+    if single_copy:
+        counts["single_copy"] = e.copy_sites
     if scalar_mac:
         counts.update(scalar_mac_sites=e.scalar_sites, scalar_mac_wide_sites=e.scalar_wide_sites)
     if inline_leaves:
         counts["inline_leaves"] = e.leaf_sites
     return (*result, counts) if (e.adjacent_ops or paired_products or inline_leaves or fold_countdowns
-                                 or paired_math or store_groups or inline_transfers or scalar_mac) else result
+                                 or paired_math or store_groups or inline_transfers or scalar_mac or single_copy) else result
 
 
 def main():
@@ -118,6 +123,8 @@ def main():
                     help="experimental: process both lanes of paired arithmetic with one operation")
     ap.add_argument("--paired-products", action="store_true",
                     help="experimental: pack independent paired multiplies followed by a paired sum")
+    ap.add_argument("--single-copy", action="store_true",
+                    help="experimental: combine bounded scalar single copies between polls")
     ap.add_argument("--scalar-mac", action="store_true",
                     help="experimental: share result checks for scalar single fused arithmetic")
     ap.add_argument("--inline-leaves", action="store_true",
@@ -152,7 +159,7 @@ def main():
     # Every worker holds its own copy of the game, so the default stays small.
     n = min(args.jobs or min(4, os.cpu_count() or 1), len(jobs))
     writer = functools.partial(_write_file, store_groups=args.store_groups, inline_transfers=args.inline_transfers,
-                               scalar_mac=args.scalar_mac)
+                               scalar_mac=args.scalar_mac, single_copy=args.single_copy)
     if n > 1:
         with multiprocessing.Pool(n, _start_worker, (args.rpx, args.out)) as pool:
             results = pool.map(writer, jobs, chunksize=1)
@@ -243,6 +250,8 @@ void register_functions();
         report.update(paired_products=True, paired_product_sites=sum(r[5]["paired_products"] for r in results))
     if args.fold_countdowns:
         report.update(fold_countdowns=True, countdown_sites=sum(r[5]["countdowns"] for r in results))
+    if args.single_copy:
+        report.update(single_copy=True, single_copy_sites=sum(r[5]["single_copy"] for r in results))
     if args.scalar_mac:
         report.update(scalar_mac=True, scalar_mac_sites=sum(r[5]["scalar_mac_sites"] for r in results),
                       scalar_mac_wide_sites=sum(r[5]["scalar_mac_wide_sites"] for r in results))
