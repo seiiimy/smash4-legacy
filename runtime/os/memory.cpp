@@ -161,7 +161,13 @@ static void add_free(uint32_t heap, uint32_t start, uint32_t end) {
     }
   }
 #endif
+#ifdef S4_LOCAL_HEAP_WALK
+  // Fold the sentinel and ordered predecessor tests into one unsigned
+  // comparison. Preserve the original empty search when start is zero.
+  if (start) while (b - 1u < start - 1u) { before = b; b = scan_word(b + 12); }
+#else
   while (b && b < start) { before = b; b = scan_word(b + 12); }
+#endif
   insert_free(heap, start, end, {before, b});
 }
 uint32_t heap_create(Context& c, uint32_t at, uint32_t size, uint32_t flags) {
@@ -172,6 +178,52 @@ uint32_t heap_create(Context& c, uint32_t at, uint32_t size, uint32_t flags) {
   add_free(h, h + 0x54, end);
   return h;
 }
+#ifdef S4_LOCAL_HEAP_WALK
+// Chase two independent pointer chains on long, fragmented heaps. Only
+// the ordinary walk selects a candidate. The opposite walk proves a
+// suffix by checking each forward link, starting with a null terminator.
+// It never follows a translated pointer or changes memory. A suffix can
+// only be consumed if the ordinary walk actually reaches its first node.
+template<bool Back, class Accept>
+static void ordered_walk(uint32_t heap, uint32_t size, const uint32_t& best_size, Accept accept) {
+  constexpr unsigned next = Back ? 8 : 12, prev = Back ? 12 : 8;
+  uint32_t b = rd32(heap + H_FREE + (Back ? 4 : 0));
+  for (unsigned n = 0; n < 16; ++n) {
+    if (!b || accept(b, scan_word(b + 4))) return;
+    b = scan_word(b + next);
+  }
+  if (b && b <= ppc::RAM_SIZE - 16 && heap <= ppc::RAM_SIZE - H_FREE - 8) {
+    uint32_t far = rd32(heap + H_FREE + (Back ? 0 : 4));
+    // Short or dense lists do not warrant extra pointer chasing.
+    if ((Back ? b > far : far > b) && (Back ? b - far : far - b) >= 256u * 1024) {
+      uint32_t suffix = 0, resume = 0;
+      while (b && b != suffix && far && b <= ppc::RAM_SIZE - 16 && far <= ppc::RAM_SIZE - 16) {
+        const auto walk = scan_word(b + next), reverse = scan_word(far + prev);
+        const auto room = scan_word(far + 4), check = scan_word(far + next);
+        if (accept(b, scan_word(b + 4))) return;
+        const auto seen = b;
+        b = walk;
+        if (check != suffix || seen == far) break;
+        // Sizes smaller than the request or no better than the current
+        // best can never win. That bound only decreases. Replay from the
+        // first other size in ordinary order, retaining all alignment and
+        // tie decisions. Stop the second walk on consecutive possibilities.
+        if (room >= size && room < best_size) {
+          if (resume && resume == suffix) break;
+          resume = far;
+        }
+        suffix = far;
+        far = reverse;
+      }
+      if (b && b == suffix) b = resume;
+    }
+  }
+  // A mismatch, premature stop or possible fault uses the original
+  // ordered access path from the next unconsumed node.
+  for (; b; b = scan_word(b + next))
+    if (accept(b, scan_word(b + 4))) return;
+}
+#endif
 uint32_t heap_alloc(Context& c, uint32_t heap, uint32_t size, int32_t align) {
   if (rd32(heap) != EXPANDED) ppc::fatal(c, "not an expanded heap", heap);
   if (size > 0x7FFFFFF0u) return 0;
@@ -210,8 +262,13 @@ uint32_t heap_alloc(Context& c, uint32_t heap, uint32_t size, int32_t align) {
       if (best && (!nearest || best_size == size)) break;
     }
   } else {
+#ifdef S4_LOCAL_HEAP_WALK
+    if (from_end) ordered_walk<true>(heap, size, best_size, candidate);
+    else ordered_walk<false>(heap, size, best_size, candidate);
+#else
     for (uint32_t b = rd32(heap + H_FREE + (from_end ? 4 : 0)); b; b = scan_word(b + (from_end ? 8 : 12)))
       if (candidate(b, scan_word(b + 4))) break;
+#endif
   }
   if (!best) return 0;
   uint32_t start = best, end = best + HEAD + best_size, block = best_data - HEAD, tail = best_data + size;
