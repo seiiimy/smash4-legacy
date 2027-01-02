@@ -15,9 +15,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           git init -q
           git remote add origin https://github.com/seiiimy/smash4-legacy.git
-          git fetch --no-tags --depth=1 origin 'ba76246d2ba2ab9b274346564f0f83cc4a66d8fa'
+          git fetch --no-tags --depth=1 origin '3c1e2ffeec0d7c82f9a11bbd406c849ac0698e1d'
           git checkout -q --detach FETCH_HEAD
-          if ((git rev-parse HEAD) -ne 'ba76246d2ba2ab9b274346564f0f83cc4a66d8fa') { throw 'Revision mismatch' }
+          if ((git rev-parse HEAD) -ne '3c1e2ffeec0d7c82f9a11bbd406c849ac0698e1d') { throw 'Revision mismatch' }
       - name: Stage verified compiler and synthetic guest tools in runner temp
         shell: pwsh
         run: |
@@ -38,6 +38,15 @@ jobs:
             if ($files.Count -ne 1) { throw "Missing $($tool[1])" }
             $files[0].DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           }
+      - name: Check entry from a normal x64 Windows prompt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pyChoice = Get-ChildItem "$env:RUNNER_TOOL_CACHE/Python/3.12.*/x64/python.exe" | Select-Object -Last 1
+          if (!$pyChoice) { throw 'No installed Python 3.12' }
+          $env:Path = "$($pyChoice.DirectoryName);$env:PATH"
+          & .\tools\build_game.bat --help
+          if ($LASTEXITCODE) { throw 'Standalone build entry point failed' }
       - name: Build both native executables and verify player restore
         shell: pwsh
         run: |
@@ -58,6 +67,7 @@ jobs:
           if ($LASTEXITCODE) { throw 'Player build selection tests failed' }
           python -B -c "import pathlib,sys,subprocess as s;sys.path.insert(0,'tests/windows');import rollback as r;b=pathlib.Path('build/player-fixture').resolve();b.mkdir(parents=True);g=pathlib.Path('tests/driver/guest.c').resolve();a=b/'imports.S';a.write_bytes(s.check_output([sys.executable,'tests/os/imports.py',g]));r.compile_guest(b,[g,a])"
           if ($LASTEXITCODE) { throw 'Synthetic player guest failed' }
+          Write-Host "VS $env:VSCMD_VER host $env:VSCMD_ARG_HOST_ARCH target $env:VSCMD_ARG_TGT_ARCH path length $($env:PATH.Length)"
           & ./tests/test_build_python.ps1
           $pyChoice = Get-ChildItem "$env:RUNNER_TOOL_CACHE/Python/3.12.*/x64/python.exe" | Select-Object -Last 1
           if (!$pyChoice) { throw 'No 3.12 in installed tool cache' }
