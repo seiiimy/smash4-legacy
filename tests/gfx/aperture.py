@@ -53,7 +53,17 @@ def main():
         if args.output or args.card or args.shaders:
             objects = [obj for obj in objects if obj.name != "vulkan_draw.cpp.obj"]
             source.append("runtime/gfx/vulkan_draw.cpp")
-        subprocess.run(["clang++", "-std=c++20", "-O2", "-fms-runtime-lib=dll", "-DS4_CHECK_RETURNS",
+        # The instrumented scheduler records the caller via source_location.
+        # Recompiled GX2 callers must use the same signature as scheduler.cpp.
+        # Match only known switches, never copy arbitrary flags from a build.
+        cache = out / "CMakeCache.txt"
+        lines = cache.read_text(encoding="utf8", errors="replace").splitlines() if cache.is_file() else []
+        switches = []
+        for flag in ("S4_TRACE_WAITS", "S4_PRIVATE_ATTACHMENT_TRACE"):
+            if any(line.startswith(flag + ":BOOL=") and line.split("=", 1)[1].upper()
+                   in {"ON", "YES", "TRUE", "1", "Y"} for line in lines):
+                switches.append("-D" + flag + "=1")
+        subprocess.run(["clang++", "-std=c++20", "-O2", "-fms-runtime-lib=dll", "-DS4_CHECK_RETURNS", *switches,
                         "-ffp-contract=off", "-fno-strict-aliasing", "-I", "runtime/ppc", "-fuse-ld=lld-link",
                         *source, *objects, *native,
                         "-lshell32", "-o", exe], cwd=root, check=True)
