@@ -2,6 +2,7 @@
 #include "scheduler.h"
 #include "arm64_stack.h"
 #include "../platform/pages.h"
+#include <bit>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -84,6 +85,53 @@ static void prepare_stack(int index) {
 }
 
 // ---- choosing ----
+#if defined(S4_LOCAL_SCHED_INDEX) && S4_LOCAL_SCHED_INDEX
+// Host-only candidates. Rebuild on every run, including entry after a restore.
+// Never save these or keep a pointer to them in a guest's suspended stack.
+// Return slots in the same order as the scalar scan, including ties across 63/64.
+struct Slots {
+  uint64_t bits[2]{};
+  void add(uint32_t i) { bits[i >> 6] |= uint64_t{1} << (i & 63); }
+  void drop(uint32_t i) { bits[i >> 6] &= ~(uint64_t{1} << (i & 63)); }
+  uint32_t pop() {
+    if (!(bits[0] | bits[1])) return MAX_THREADS;
+    const unsigned word = !bits[0];
+    const auto i = unsigned(std::countr_zero(bits[word]));
+    bits[word] &= bits[word] - 1;
+    return word * 64 + i;
+  }
+};
+static_assert(MAX_THREADS == 128);
+struct Candidates {
+  Slots runnable, keys[64];
+  uint64_t earliest = NEVER;   // lower bound, possibly stale after a wake or cancellation
+  Slots& bucket(uint32_t key) { return keys[(key * 0x9e3779b9u) >> 26]; }
+  void blocked(uint32_t i, const Thread& t) {
+    runnable.drop(i);
+    bucket(t.wait_key).add(i);
+    if (t.deadline < earliest) earliest = t.deadline;
+  }
+  void forget(const Thread& t) {
+    const auto i = uint32_t(&t - g->threads);
+    if (t.status == Status::Waiting) bucket(t.wait_key).drop(i);
+    else runnable.drop(i);
+  }
+  void rebuild() {
+    *this = {};
+    for (uint32_t i = 0; i < g->used; ++i) {
+      const Thread& t = g->threads[i];
+      if (t.status == Status::Waiting) blocked(i, t);
+      else if (t.status == Status::Ready) runnable.add(i);
+    }
+  }
+  Slots waiters(uint32_t key) {
+    // A host call can precede the first run after a restore. Scan all used slots then.
+    return on_thread() ? bucket(key) : Slots{{~uint64_t{0}, ~uint64_t{0}}};
+  }
+};
+static Candidates candidates;
+#endif
+
 static bool can_run(const Thread& t) { return t.status == Status::Ready && !t.suspended; }
 
 static bool before(const Thread& a, const Thread& b) {
@@ -92,7 +140,12 @@ static bool before(const Thread& a, const Thread& b) {
 
 static int pick(int core) {
   int best = -1;
+#if defined(S4_LOCAL_SCHED_INDEX) && S4_LOCAL_SCHED_INDEX
+  auto slots = candidates.runnable;
+  for (uint32_t i; (i = slots.pop()) < g->used;) {
+#else
   for (uint32_t i = 0; i < g->used; ++i) {
+#endif
     const Thread& t = g->threads[i];
     if (!can_run(t) || !(t.affinity >> core & 1)) continue;
     if (g->core_lock[core] && t.handle != g->core_lock[core]) continue;
@@ -105,6 +158,10 @@ static int pick(int core) {
 }
 
 static void ready(Thread& t) {
+#if defined(S4_LOCAL_SCHED_INDEX) && S4_LOCAL_SCHED_INDEX
+  candidates.forget(t);
+  candidates.runnable.add(uint32_t(&t - g->threads));
+#endif
   t.status = Status::Ready;
   t.wait_key = t.wait_owner = 0;
   t.deadline = NEVER;
@@ -133,11 +190,21 @@ static void reconsider() {
 }
 
 Ran run(uint64_t until) {
+#if defined(S4_LOCAL_SCHED_INDEX) && S4_LOCAL_SCHED_INDEX
+  candidates.rebuild();
+#endif
   for (;;) {
     for (;;) {                                     // whoever waited long enough, earliest first
+#if defined(S4_LOCAL_SCHED_INDEX) && S4_LOCAL_SCHED_INDEX
+      if (g->now < candidates.earliest) break;
+      candidates.earliest = NEVER;
+#endif
       Thread* due = nullptr;
       for (uint32_t i = 0; i < g->used; ++i) {
         Thread& t = g->threads[i];
+#if defined(S4_LOCAL_SCHED_INDEX) && S4_LOCAL_SCHED_INDEX
+        if (t.status == Status::Waiting && t.deadline < candidates.earliest) candidates.earliest = t.deadline;
+#endif
         if (t.status == Status::Waiting && t.deadline <= g->now &&
             (!due || t.deadline < due->deadline || (t.deadline == due->deadline && t.order < due->order))) due = &t;
       }
@@ -251,6 +318,9 @@ void (*on_finish)(Thread&);
 static void finish(Thread& t, uint32_t value) {
   t.exit_value = value;
   if (on_finish) on_finish(t);
+#if defined(S4_LOCAL_SCHED_INDEX) && S4_LOCAL_SCHED_INDEX
+  candidates.forget(t);
+#endif
   t.status = t.detached ? Status::Free : Status::Done;
   t.wait_key = t.wait_owner = 0;
   for (auto& lock : g->core_lock) if (lock == t.handle) lock = 0;
@@ -299,6 +369,9 @@ bool wait(uint32_t key, uint64_t ticks, uint32_t owner) {
   t.timed_out = 0;
   t.deadline = ticks >= NEVER - g->now ? NEVER : g->now + ticks;
   t.order = ++g->next_order;
+#if defined(S4_LOCAL_SCHED_INDEX) && S4_LOCAL_SCHED_INDEX
+  candidates.blocked(uint32_t(current), t);
+#endif
   if (owner) update_priorities();
   switch_out();
   return !t.timed_out;
@@ -307,7 +380,12 @@ bool wait(uint32_t key, uint64_t ticks, uint32_t owner) {
 void sleep(uint64_t ticks) { wait(0, ticks); }
 
 bool waiting(uint32_t key) {
+#if defined(S4_LOCAL_SCHED_INDEX) && S4_LOCAL_SCHED_INDEX
+  auto slots = candidates.waiters(key);
+  for (uint32_t i; (i = slots.pop()) < g->used;)
+#else
   for (uint32_t i = 0; i < g->used; ++i)
+#endif
     if (g->threads[i].status == Status::Waiting && g->threads[i].wait_key == key) return true;
   return false;
 }
@@ -317,7 +395,12 @@ int wake_later(uint32_t key, int count) {
   bool owned = false;
   while (key && woken < count) {
     Thread* best = nullptr;
+#if defined(S4_LOCAL_SCHED_INDEX) && S4_LOCAL_SCHED_INDEX
+    auto slots = candidates.waiters(key);
+    for (uint32_t i; (i = slots.pop()) < g->used;) {
+#else
     for (uint32_t i = 0; i < g->used; ++i) {
+#endif
       Thread& t = g->threads[i];
       if (t.status == Status::Waiting && t.wait_key == key && (!best || before(t, *best))) best = &t;
     }

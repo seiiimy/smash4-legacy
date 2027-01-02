@@ -66,6 +66,76 @@ static bool stack_layout(int live) {
 }
 #endif
 
+static void indexed_scheduling() {
+  constexpr uint32_t a = OBJ, b = OBJ + 0x4c4, absent = OBJ + 0x988;
+  static_assert((a * 0x9e3779b9u >> 26) == (b * 0x9e3779b9u >> 26));
+  static_assert((a * 0x9e3779b9u >> 26) == (absent * 0x9e3779b9u >> 26));
+  begin();
+  // Force the contenders into slots 63 and 64. Leave preceding threads suspended.
+  bool occupied = true;
+  for (uint32_t i = 0; i < 63; ++i)
+    occupied &= create(0x18000000u + 4 * i, CODE, 0, 0, 0x24000000u, 2, 1);
+  expect("occupy lower slots", occupied);
+  thread([](uint32_t) { say(wait(a) ? 'L' : '!'); }, 0, 7, 1);
+  thread([](uint32_t) { say(wait(a) ? 'H' : '!'); }, 0, 4, 1);
+  thread([](uint32_t) { say(wait(b) ? 'B' : '!'); }, 0, 8, 1);
+  const auto sender = thread([](uint32_t) {
+    if (wake(0) || wake(a, 0) || wake(a, -1) || wake(absent) || waiting(absent)) say('!');
+    say('1');
+    if (wake(a, 1) != 1 || !waiting(a) || !waiting(b)) say('!');
+    say('2');
+    if (wake_later(b) != 1 || waiting(b)) say('!');
+    say('3');
+    if (wake(a) != 1 || waiting(a)) say('!');
+    say('4');
+  }, 0, 20, 1, false);
+  run(MS);
+  expect("waiters across the slot boundary", waiting(a) && waiting(b));
+  state::save(1);
+  const auto saved = sched::hash();
+  expect("resume sender", resume(sender) == 1);
+  run(2 * MS);
+  expect_trace("collisions preserve priority, count and deferred wakes", "1H23LB4");
+  const auto done = sched::hash();
+  run(3 * MS);
+  expect("restore before host lookup", state::load(1) && sched::hash() == saved && waiting(a));
+  expect("host wake uses restored slots before run", wake_later(a, 1) == 1 && waiting(a));
+  run(2 * MS);
+  expect_trace("host chose the higher slot first", "1H23LB4H");
+  expect("restore before guest lookup", state::load(1) && resume(sender) == 1);
+  run(2 * MS);
+  expect("replayed hash matches", sched::hash() == done);
+  expect_trace("restore rebuilds all candidates", "1H23LB4H1H23LB4");
+
+  begin();
+  thread([](uint32_t) {
+    say(wait(a, 2 * MS) ? 'A' : '!');
+    say(!wait(b, 3 * MS) && now() == 3 * MS + MS / 2 ? 'B' : '!');
+  }, 0, 4, 1);
+  thread([](uint32_t) {
+    sleep(MS / 2);
+    if (wake(a) != 1 || !waiting(b)) say('!');
+    sleep(MS);
+    say('T');
+  }, 0, 10, 1);
+  run(2 * MS);
+  expect_trace("earlier deadline replaced after wake", "AT");
+  run(4 * MS);
+  expect_trace("later wait still expires on time", "ATB");
+
+  begin();
+  other = thread([](uint32_t) { wait(a, MS); say('!'); }, 0, 4, 1);
+  thread([](uint32_t) {
+    detach(other);
+    cancel(other);
+    if (waiting(a) || wake(a)) say('!');
+    thread([](uint32_t) { say(wait(b) ? 'K' : '!'); }, 0, 6, 1);
+    if (!waiting(b) || wake(b) != 1) say('!');
+  }, 0, 15, 1);
+  run(3 * MS);
+  expect_trace("cancelled slot reused with a different key", "K");
+}
+
 int main() {
   begin();
 #ifdef _WIN32
@@ -247,6 +317,7 @@ int main() {
   expect("sixty committed stacks, remaining slots reserved", stack_layout(60));
 #endif
 
+  indexed_scheduling();
   printf("%d checks, %d failed\n%s\n", checks, failures, failures ? "FAILED" : "PASS");
   return failures != 0;
 }
