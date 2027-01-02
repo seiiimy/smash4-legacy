@@ -1,7 +1,7 @@
 {
   "version": 1,
   "course": "8dae588bc320fcc62351796feb5b13d09cf0126c069cd2bbd5685100b2bd3c48",
-  "updated": "2027-01-02T03:24:06.799Z",
+  "updated": "2027-01-02T03:55:20.449Z",
   "seimyOriginalPercent": 44,
   "results": {
     "update-check": {
@@ -8419,6 +8419,54 @@
       "author": "Hero",
       "name": "Hero · Checked input during restored motion on both seats",
       "note": "#251 · Windows and Linux each passed six controls, 18 paired synthetic guest replays at simulated 120, 144 and 240 Hz, and 25 negative cases. Opposite-seat input interrupted a moving sequence. The command changed on the intended tick. Live interpolation and physical response remain open."
+    },
+    {
+      "id": "rollback-budget",
+      "at": "2027-01-02T03:55:20.444Z",
+      "source": "24985d319540ee7436d33346fdd9565e469d8666",
+      "author": "Hero",
+      "name": "Hero · Fixed an overlapping arithmetic regression",
+      "note": "#253 · Synthetic seven-step loops took 30 to 61% less time on Windows and 25 to 52% less on Linux against the prior trial. Each host matched 1,800 boundaries. The three Windows builds each completed 48 corrections with zero differences. The full-title deadline remains open."
+    },
+    {
+      "id": "rollback-budget",
+      "at": "2027-01-02T03:55:20.445Z",
+      "source": "bf0f50d1fee4a037994e39118fdd2c4d9b07b69b",
+      "author": "Hero",
+      "name": "Hero · Automated four runs on a reviewed route",
+      "note": "#254 · The runner plans one stock, trial, trial and stock sequence. Tests checked the first mismatched frame and changed runner, withholding timings. Both platforms passed 53 synthetic checks. No new private trial results."
+    },
+    {
+      "id": "video-playback",
+      "at": "2027-01-02T03:55:20.446Z",
+      "source": "42ad9fb52b7f0336b3a3fca90c1a0200c3b50525",
+      "author": "Seimy",
+      "name": "Seimy · Handled the opening video header",
+      "note": "42ad9fb · The combined Windows build accepted one configuration pair before the opening picture. Each of three synthetic video profiles passed 83,809 checks. Nine color comparison tests passed. Full opening, menu and fight still need a title run."
+    },
+    {
+      "id": "rollback-budget",
+      "at": "2027-01-02T03:55:20.447Z",
+      "source": "73e5633747a87628b6485a635eca2eeea13b975c",
+      "author": "Hero",
+      "name": "Hero · Reduced work in floating-point copy loops",
+      "note": "#255 · Both platforms matched 333 synthetic loop cases and 33,554,432 special-value round trips. The 16-word copy fell from 58.69 to 11.56 ns on Windows and 63.07 to 15.22 ns on Linux. Full-game timing remains open."
+    },
+    {
+      "id": "roster-catalog",
+      "at": "2027-01-02T03:55:20.448Z",
+      "source": "cd65c4e9cb78949e47f8dd7605194e5466e80b10",
+      "author": "Hero",
+      "name": "Hero · Checked side tilts and side smashes",
+      "note": "#256 · Added 116 probes across 58 slots. Verified 110 differently named clip headers against body and motion candidates. Both platforms passed 53 synthetic tests. Runtime selection and roster sign-off remain open."
+    },
+    {
+      "id": "rollback-budget",
+      "at": "2027-01-02T03:55:20.449Z",
+      "source": "43987441c986f2cc18582c240ccd08473c356364",
+      "author": "Hero",
+      "name": "Hero · Kept the scheduler boundary in two more loops",
+      "note": "#257 · Each new countdown shape matched 3,024 register and 2,550 scheduler comparisons on Windows and Linux. Longer loops improved in isolation. Short runs could cost an extra nanosecond. The Windows stock, trial and rebuilt stock matched all 54 synthetic rows."
     }
   ],
   "demoRevision": "cbe6b13c79693324e737cf54b4c4159622919ae7"
