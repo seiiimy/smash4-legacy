@@ -179,16 +179,7 @@ if(S4_TITLE_RPX)
   file(READ "${S4_GENERATED}/report.json" report)
   string(JSON report_revision GET "${report}" sha1)
   file(SHA512 "${S4_GENERATED}/image.bin" generated_image)
-  # Accept reports predating the optional experiments.
-  foreach(experiment IN ITEMS widened_single multi_transfer)
-    string(JSON enabled ERROR_VARIABLE json_error GET "${report}" ${experiment})
-    if(NOT json_error AND enabled)
-      message(FATAL_ERROR "Full title peers require standard generation without ${experiment}")
-    endif()
-  endforeach()
-  if(S4_LOCAL_HOT_UNITS)
-    message(FATAL_ERROR "Full title peers require the standard code generation and math path")
-  endif()
+  include("${CMAKE_CURRENT_SOURCE_DIR}/standard_generation.cmake")
   if(NOT input_revision STREQUAL "a4cc56d89726c480637c20bea992a9afe8ee9ad9" OR
      NOT input_revision STREQUAL report_revision OR
      NOT generated_image STREQUAL "6a3d5209a6c795188c27d29efb9d37cd643de7a97695e423b8038ebb9d034c93b132ba2672689cfb5ba9ce7331dd7438dc7a1fa881c073a3c5cbd0f0a41e68cd" OR

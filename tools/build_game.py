@@ -5,6 +5,7 @@
     python tools/build_game.py --game "D:/games/Smash 4.wua" --folder private/complete --full-route-build
     python tools/build_game.py --rpx "D:/update/code/cross_f.rpx" --build-only
     python tools/build_game.py --game ... --folder private/full --player --build-only
+    python tools/build_game.py --game ... --simulation-trial                # private player and timing runners only
     python tools/build_game.py --game ... --regenerate                       # force C++ generation
     python tools/build_game.py --game ... --script input.txt --frames 3600   # with another input script
     python tools/build_game.py --clean                                       # deletes what this made, nothing else
@@ -147,7 +148,9 @@ def protect_inputs(folder, paths, args):
     managed = [*paths, folder / "logs", folder / ".s4-build-owner"]
     reports = folder / "evidence"
     targets = [reports / name for name in ("input.txt", "idle.txt", "report.txt")]
-    if getattr(args, "player", False):
+    trial = folder / "build/.s4-player-trial-v1"
+    targets.append(trial)
+    if getattr(args, "player", False) or trial.exists():
         targets.append(folder / "build/.s4-player-v1")
     targets.extend(folder / "logs" / (name + ".txt")
                    for name in ("tools", "wua", "recomp", "configure", "compile", "run1", "run2"))
@@ -168,7 +171,7 @@ def protect_inputs(folder, paths, args):
                 raise Failed("input overlaps a managed output, use a separate --folder")
 
 
-def player_receipt(build, peer, image=None, player=None):
+def player_receipt(build, peer, image=None, player=None, *, simulation_trial=False):
     """Reserve this player build before generation, publish only an exact completed pair."""
     build.mkdir(exist_ok=True)
     record = {"pending": True}
@@ -178,6 +181,8 @@ def player_receipt(build, peer, image=None, player=None):
                 raise Failed("player output is linked or redirected")
         record = {"layout": "peer" if peer else "game",
                   "image": recomp_cache.digest(image), "player": recomp_cache.digest(player)}
+        if simulation_trial:
+            record["simulation_trial"] = True
     with tempfile.TemporaryDirectory(dir=build) as temporary:
         stamp = pathlib.Path(temporary) / "pair"
         stamp.write_text(json.dumps(record, sort_keys=True), encoding="ascii")
@@ -226,16 +231,42 @@ def program(args, folder, common, report):
     return rpx
 
 
-def generate(rpx, gen, log, jobs, report, force=False):
+TRIAL_FLAGS = ("--batch-reverse", "--widened-single", "--inline-leaves", "--fold-countdowns")
+
+
+def generation_matches(facts, trial):
+    # Older stock reports lack optional keys. The trial needs positive
+    # identification of all four passes, even on a verified receipt hit.
+    if any(facts.get(key, False) is not trial for key in (x[2:].replace("-", "_") for x in TRIAL_FLAGS)):
+        return False
+    # Other optional passes are outside both supported sets. Require a
+    # boolean false or an absent key, including on verified generation hits.
+    for key in ("multi_transfer", "adjacent_psq_loads", "adjacent_psq_stores", "paired_products"):
+        if facts.get(key, False) is not False:
+            return False
+    for key in ("adjacent_psq_load_sites", "adjacent_psq_store_sites", "paired_product_sites"):
+        value = facts.get(key, 0)
+        if type(value) is not int or value:
+            return False
+    for key in ("inline_leaf_sites", "countdown_sites"):
+        sites = facts.get(key, None if trial else 0)
+        if type(sites) is not int or sites < 0 or (not trial and sites):
+            return False
+    return True
+
+
+def generate(rpx, gen, log, jobs, report, force=False, *, simulation_trial=False):
     """Reuse only byte-verified generated files. CMake and the requested replay always run."""
     # Job count schedules existing chunks. recomp.py partitions before
     # pool.map and consumes results in order. Keep the common four-worker
     # receipt key for compatibility even when reducing CPU use mid-build.
     layout = ["--words-per-file", 7000]
+    if simulation_trial:
+        layout.extend(TRIAL_FLAGS)
     expected = report["Program sha1"]
     cache = recomp_cache.Generation(ROOT / "recomp", rpx, gen, ["--jobs", 4, *layout], expected)
     facts = None if force else cache.lookup()
-    if facts is not None:
+    if facts is not None and generation_matches(facts, simulation_trial):
         report["Recompiler"] = "verified existing outputs"
         return facts, None
     cache.invalidate()
@@ -249,6 +280,8 @@ def generate(rpx, gen, log, jobs, report, force=False):
         raise Failed("missing or malformed recompiler report") from exc
     if not isinstance(facts, dict) or facts.get("sha1") != expected:
         raise Failed("recompiler report does not match the checked program")
+    if not generation_matches(facts, simulation_trial):
+        raise Failed("recompiler report does not match requested simulation options")
     cache.capture()
     return facts, cache
 
@@ -264,6 +297,9 @@ def main():
                     help="use local hot units plus experimental paired RAM and exact rounding paths")
     ap.add_argument("--local-single-transfer", action="store_true",
                     help="also compare the single-precision transfer paths, implies --local-step-math")
+    ap.add_argument("--simulation-trial", action="store_true",
+                    help="build the experimental native x64 player and full-route runners without starting them. "
+                         "Default folder is private/simulation-trial. No peer or release build.")
     ap.add_argument("--source-slots", action="store_true", help="check and enable the native numeric slot pilot")
     ap.add_argument("--page-digests", choices=("full","verify","cached","watch","watch_verify"), default="full",
                     help="full scans used memory. cached tracks marked pages, watch also tracks Windows writes. "
@@ -273,7 +309,7 @@ def main():
     ap.add_argument("--frames", type=int, default=3600)
     ap.add_argument("--from-frame", type=int, default=0, help="write hashes only from this frame on")
     ap.add_argument("--jobs", type=int, default=0)
-    ap.add_argument("--folder", type=pathlib.Path, default=ROOT / "private")
+    ap.add_argument("--folder", type=pathlib.Path)
     ap.add_argument("--build-only", action="store_true", help="stop after compiling (Task 5)")
     ap.add_argument("--player", action="store_true",
                     help="also link the local windowed player from the same generated objects, without starting it")
@@ -286,6 +322,14 @@ def main():
     ap.add_argument("--other-file", action="store_true", help="for tests: accept a program that is not the target")
     ap.add_argument("--clean", action="store_true")
     args = ap.parse_args()
+    if args.simulation_trial:
+        if (args.peer_deps or args.legacy_cpu or args.local_hot_units or args.local_step_math or
+                args.local_single_transfer or args.source_slots or args.fast):
+            ap.error("--simulation-trial requires native optimized CPU defaults and return checks, "
+                     "without peers, source slots or separate CPU experiments")
+        args.full_route_build = args.player = True
+    if args.folder is None:
+        args.folder = ROOT / "private" / "simulation-trial" if args.simulation_trial else ROOT / "private"
     if args.player and args.clean:
         ap.error("--player cannot be combined with --clean")
     if args.full_route_build:
@@ -306,6 +350,11 @@ def main():
     if local_cpu and args.boot_build:
         ap.error("local timing requires an optimized build")
     p = args.folder.resolve()
+    if args.simulation_trial and (p in ((ROOT / "private").resolve(), (ROOT / "private/full").resolve())
+                                  or (p / "build/peers").exists()):
+        ap.error("--simulation-trial needs a separate folder outside the default and peer builds")
+    if args.peer_deps and (p / "build/.s4-player-trial-v1").exists():
+        ap.error("--peer-deps needs a separate folder from the simulation trial")
     made = [p / "generated", p / "build", p / "dumps/cross_f.rpx", p / "evidence/run1.txt", p / "evidence/run2.txt"]
     if args.rpx and (not args.build_only or args.game):
         raise Failed("--rpx requires --build-only and cannot be combined with --game")
@@ -350,6 +399,8 @@ def main():
     report["Scope"] = "other file" if args.other_file else "target update"
     report["Input"] = "RPX only" if args.rpx else "extracted titles" if args.game.is_dir() else "archive"
     report["Generated code"] = "boot build (-O0)" if args.boot_build else "optimized"
+    if args.simulation_trial:
+        report["Simulation trial"] = "private diagnostic, " + " ".join(TRIAL_FLAGS) + " packed-transfer mutex-pair"
     report["Source slots"] = "requested" if args.source_slots else "off"
     report["Return checks"] = "off" if args.fast else "on"
     if args.legacy_cpu:
@@ -369,8 +420,14 @@ def main():
     try:
         t = time.time()
         build = p / "build"
-        if args.player:
+        # A trial image can be byte-identical to stock. If the next
+        # invocation only builds headless, retire the trial player receipt
+        # before touching generated files. Unrelated stock builds retain it.
+        trial_player = build / ".s4-player-trial-v1"
+        if args.player or trial_player.exists():
             player_receipt(build, args.peer_deps)
+            if args.simulation_trial:
+                trial_player.touch()
         common = ["-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]
         common.append("-DS4_LEGACY_CPU=" + ("ON" if args.legacy_cpu else "OFF"))
         rpx = program(args, p, common, report)
@@ -378,7 +435,11 @@ def main():
 
         t = time.time()
         gen = p / "generated"
-        facts, pending_cache = generate(rpx, gen, logs / "recomp.txt", jobs, report, args.regenerate)
+        generation = {"simulation_trial": True} if args.simulation_trial else {}
+        facts, pending_cache = generate(rpx, gen, logs / "recomp.txt", jobs, report, args.regenerate, **generation)
+        if args.simulation_trial:
+            report["Inline leaf sites"] = facts["inline_leaf_sites"]
+            report["Countdown sites"] = facts["countdown_sites"]
         for k in ("functions", "instructions", "files"):
             report["Generated " + k] = facts.get(k)
         step("2. " + report["Recompiler"], t)
@@ -397,7 +458,9 @@ def main():
                 "-DS4_PAGE_DIGEST_MODE=" + args.page_digests.upper(), "-DS4_PROFILE_SLICES=OFF",
                 "-DS4_LOCAL_PGO=OFF", "-DS4_LOCAL_PROFILE=",
                 "-DS4_LOCAL_PSQ_ZERO=OFF", "-DS4_LOCAL_PAIRED_LOAD=OFF", "-DS4_LOCAL_HEAP_TAIL=OFF",
-                "-DS4_LOCAL_JUMP_TIMINGS=",
+                "-DS4_LOCAL_PACKED_TRANSFER=" + ("ON" if args.simulation_trial else "OFF"),
+                "-DS4_LOCAL_MUTEX_PAIR=" + ("ON" if args.simulation_trial else "OFF"),
+                "-DS4_LOCAL_JUMP_TIMINGS=", "-DS4_LOCAL_FRAME_STEP=OFF", "-DS4_NEUTRAL_LANDING=OFF",
                 "-DS4_LOCAL_HOT_UNITS=" + ("ON" if local_cpu else "OFF"),
                 "-DS4_LOCAL_STEP_MATH=" + ("ON" if step_math else "OFF"),
                 "-DS4_LOCAL_SINGLE_TRANSFER=" + ("ON" if args.local_single_transfer else "OFF"),
@@ -432,13 +495,21 @@ def main():
                     raise Failed(f"missing or empty {purpose} output: {artifact.name}")
             if args.player:
                 report["Player executable"] = (runner_dir / ("play" + EXE)).relative_to(p).as_posix()
+        # A failed ordinary rebuild must never expose the previous trial's
+        # headless binary. The player receipt remains pending until republished.
+        if not args.simulation_trial and trial_player.exists():
+            headless = game / ("headless" + EXE)
+            if not headless.is_file() or not headless.stat().st_size:
+                raise Failed("missing stock headless replacement")
+            trial_player.unlink()
         report["Compiled"] = "all %s files, linked" % facts.get("files")
         if args.source_slots:
             report["Source slots"] = "checked and linked"
         step("3. compiled", t)
         if args.build_only:
             if args.player:
-                player_receipt(build, args.peer_deps, gen / "image.bin", runner_dir / ("play" + EXE))
+                player_receipt(build, args.peer_deps, gen / "image.bin", runner_dir / ("play" + EXE),
+                               simulation_trial=args.simulation_trial)
             complete = True
             return 0
 

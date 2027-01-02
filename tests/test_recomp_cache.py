@@ -31,6 +31,7 @@ class CacheTests(unittest.TestCase):
         self.marker = self.gen / cache.RECEIPT
         self.commands = []
         self.failure = None
+        self.extra_facts = {}
         for change in (patch.object(build, "ROOT", self.code.parent), patch.object(build, "run", self.command)):
             change.start()
             self.addCleanup(change.stop)
@@ -45,7 +46,13 @@ class CacheTests(unittest.TestCase):
             self.configure_args = args
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(task, "ascii")
+        if task == "link":
+            self.targets = args[args.index("--target") + 1:args.index("--")]
+            args[2].mkdir(parents=True, exist_ok=True)
+            for target in self.targets:
+                (args[2] / (target + build.EXE)).write_bytes(b"runner")
         if task == "generate":
+            self.generation_args = args
             self.worker_count = args[args.index("--jobs") + 1]
             self.gen.mkdir(parents=True, exist_ok=True)
             files = ["code_0000.cpp", "table_000.cpp", "game.cpp"]
@@ -55,6 +62,12 @@ class CacheTests(unittest.TestCase):
             (self.gen / "sources.txt").write_text("\n".join(files) + "\n", "ascii")
             facts = dict(sha1=self.sha1(), files=3, functions=2, instructions=45, bad_symbols=[],
                          undecodable_instructions=[], branches_to_unknown_code=[], files_changed=1)
+            facts.update(batch_reverse="--batch-reverse" in args, widened_single="--widened-single" in args)
+            if "--inline-leaves" in args:
+                facts.update(inline_leaves=True, inline_leaf_sites=3)
+            if "--fold-countdowns" in args:
+                facts.update(fold_countdowns=True, countdown_sites=2)
+            facts.update(self.extra_facts)
             (self.gen / "report.json").write_text(json.dumps(facts), "ascii")
         return int(task == self.failure)
 
@@ -72,10 +85,103 @@ class CacheTests(unittest.TestCase):
         argv = ["build_game.py", "--folder", str(self.work), "--rpx", str(self.source),
                 "--build-only", "--jobs", "1", *extra]
         with patch.object(sys, "argv", argv), patch.object(build, "NEEDS_GB", 0), \
-                patch.object(build, "git", return_value=""), patch.object(build.shutil, "which", return_value="tool"), \
+                patch.object(build, "git", side_effect=["a"*40, ""]), patch.object(build.shutil, "which", return_value="tool"), \
                 patch.object(build.check_smash4_dump, "KNOWN", hashlib.sha1(b"fixture").hexdigest()), \
                 contextlib.redirect_stdout(io.StringIO()):
             return build.main()
+
+    def test_simulation_trial_identity_and_targets(self):
+        switches = ["--batch-reverse", "--widened-single", "--inline-leaves", "--fold-countdowns"]
+        player = self.work / "build/.s4-player-v1"
+        markers = {}
+        for trial, fresh in [(False, True), (True, True), (True, False), (False, True), (False, False)]:
+            with self.subTest(trial=trial, fresh=fresh):
+                self.assertEqual(self.invoke(*(["--simulation-trial"] if trial else [])), 0)
+                self.assertEqual(self.commands, (["generate"] if fresh else []) + ["configure", "link"])
+                for flag in switches:
+                    self.assertEqual(self.generation_args.count(flag), int(trial))
+                for flag in ("S4_LOCAL_PACKED_TRANSFER", "S4_LOCAL_MUTEX_PAIR"):
+                    prefix = "-D" + flag + "="
+                    self.assertEqual([v for v in self.configure_args if str(v).startswith(prefix)],
+                                     [prefix + ("ON" if trial else "OFF")])
+                self.assertIn("-DS4_CHECK_RETURNS=ON", self.configure_args)
+                self.assertIn("-DS4_LOCAL_HOT_UNITS=OFF", self.configure_args)
+                self.assertIn("-DS4_LOCAL_STEP_MATH=OFF", self.configure_args)
+                self.assertEqual(self.targets, ["headless", "play", "rollback_trial", "correction_cost"]
+                                 if trial else ["headless"])
+                receipt = self.marker.read_bytes().splitlines()[1]
+                self.assertEqual(receipt, markers.setdefault(trial, receipt))
+                if trial:
+                    self.assertEqual(json.loads(player.read_text())["layout"], "game")
+                    self.assertIs(json.loads(player.read_text())["simulation_trial"], True)
+                    self.assertIn("-DS4_NEUTRAL_LANDING=OFF", self.configure_args)
+                    self.assertIn("-DS4_LOCAL_FRAME_STEP=OFF", self.configure_args)
+                    report = (self.work / "evidence/report.txt").read_text()
+                    self.assertIn("Simulation trial: private diagnostic", report)
+                    self.assertIn("Inline leaf sites: 3", report)
+                elif player.exists():
+                    self.assertEqual(json.loads(player.read_text()), {"pending": True})
+        self.assertNotEqual(markers[True], markers[False])
+
+    def test_trial_options_must_match_actual_generation(self):
+        for facts in ({"batch_reverse": False}, {"widened_single": 1}, {"inline_leaves": False},
+                      {"inline_leaf_sites": -1}, {"inline_leaf_sites": True},
+                      {"fold_countdowns": False}, {"countdown_sites": True}):
+            with self.subTest(facts=facts):
+                self.extra_facts = facts
+                with self.assertRaisesRegex(build.Failed, "simulation options"):
+                    self.invoke("--simulation-trial")
+                self.assertEqual(self.commands, ["generate"])
+        self.extra_facts = {"inline_leaves": True, "inline_leaf_sites": 1}
+        with self.assertRaisesRegex(build.Failed, "simulation options"):
+            self.invoke()
+        self.assertEqual(self.commands, ["generate"])
+
+    def test_trial_rejects_mixed_builds_before_writing(self):
+        for option in ("--local-single-transfer", "--local-step-math", "--local-hot-units",
+                       "--source-slots", "--boot-build", "--clean", "--legacy-cpu", "--fast",
+                       "--peer-deps=unused", "--script=unused"):
+            with self.subTest(option=option), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.invoke("--simulation-trial", option)
+            self.assertEqual(self.commands, [])
+        self.assertFalse(self.work.exists())
+
+    def test_trial_rejects_default_and_existing_peer_directories(self):
+        private = self.code.parent / "private"
+        for path in (private, private / "full"):
+            with self.subTest(path=path), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.invoke("--simulation-trial", "--folder", str(path))
+            self.assertFalse(path.exists())
+            self.assertEqual(self.commands, [])
+        (self.work / "build/peers").mkdir(parents=True)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke("--simulation-trial")
+        self.assertEqual(self.commands, [])
+        self.assertFalse(self.gen.exists())
+
+    def test_trial_marker_until_successful_replacement(self):
+        marker = self.work / "build/.s4-player-trial-v1"
+        self.assertEqual(self.invoke("--simulation-trial"), 0)
+        self.assertTrue(marker.exists())
+        self.failure = "link"
+        with self.assertRaises(build.Failed):
+            self.invoke()
+        self.assertTrue(marker.exists())
+        self.failure = None
+        self.assertEqual(self.invoke(), 0)
+        self.assertFalse(marker.exists())
+
+    def test_unrequested_generation_is_rejected(self):
+        for flags in ({"paired_products": True}, {"multi_transfer": True},
+                      {"adjacent_psq_loads": 0}, {"adjacent_psq_stores": "off"},
+                      {"adjacent_psq_load_sites": 1}, {"adjacent_psq_store_sites": True},
+                      {"paired_product_sites": -1}):
+            for trial in (False, True):
+                with self.subTest(flags=flags, trial=trial):
+                    self.extra_facts = flags
+                    with self.assertRaisesRegex(build.Failed, "simulation options"):
+                        self.invoke(*(["--simulation-trial"] if trial else []))
+                    self.assertEqual(self.commands, ["generate"])
 
     def test_digest_options_reset_on_reuse(self):
         for switches, expected in [(["--page-digests","verify"], "VERIFY"),

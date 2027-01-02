@@ -40,8 +40,20 @@ def child(parent, name):
     return entry
 
 
-def managed_player(build, image):
+def trial_marker(build):
+    marker = child(build, ".s4-player-trial-v1")
+    if not marker.exists():
+        return False
+    if not marker.is_file() or marker.stat().st_nlink != 1:
+        raise Unavailable("Invalid simulation trial marker.")
+    return True
+
+
+def managed_player(build, image, *, allow_trial=False):
     """Keep the last explicit player choice across unrelated reports. Never run a receipt path."""
+    trial = trial_marker(build)
+    if trial and not allow_trial:
+        raise Unavailable("Choose a separate simulation trial explicitly with --player-build.")
     stamp = child(build, ".s4-player-v1")
     if not stamp.exists():
         return None
@@ -58,6 +70,13 @@ def managed_player(build, image):
         folder = child(build, "game") if record["layout"] == "game" else child(child(build, "peers"), "driver")
         target = child(folder, "play" + EXT)
         expected = {"layout": record["layout"]}
+        if trial:
+            if record["layout"] != "game":
+                raise ValueError
+            # Recognize older marked standalone trials. New receipts also
+            # carry the trial bit, so a lost marker cannot promote them.
+            if "simulation_trial" in record:
+                expected["simulation_trial"] = True
         for name, path in (("player", target), ("image", image)):
             if not path.is_file() or path.stat().st_nlink != 1 or not path.stat().st_size:
                 raise ValueError
@@ -374,7 +393,8 @@ class Profile:
         """Use only an explicit, successful build. Do not fall back to another installation."""
         native = child(child(ROOT, "private"), self.player_build or "full")
         image = child(child(native, "generated"), "image.bin")
-        target = managed_player(child(native, "build"), image)
+        explicit = self.player_build is not None and self.player_build.lower() != "full"
+        target = managed_player(child(native, "build"), image, allow_trial=explicit)
         if target is None:
             raise Unavailable("No completed player receipt in this folder. Build it with --player first.")
         return target, image
@@ -672,6 +692,8 @@ class Profile:
             raise Unavailable("Outfit staging is only available for an offline Legacy boot check.")
         self.check_title(game)
         image = native / "generated/image.bin"
+        if diagnostic is None and trial_marker(child(native, "build")):
+            raise Unavailable("Use --player-build and --check-player for a simulation trial.")
         target = native / "build/game" / ("headless" + EXT)
         # --full-route-build --peer-deps puts the same offline runner under
         # driver/. Keep the standalone target authoritative when present.

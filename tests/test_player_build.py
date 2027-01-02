@@ -54,6 +54,38 @@ class SeparateBuild(unittest.TestCase):
         self.profile.configure(self.game, 51420)
         self.assertNotIn(self.use, (self.profile.directory / "settings.json").read_text())
 
+    def test_trial_requires_explicit_standalone_selection(self):
+        marker = self.build / ".s4-player-trial-v1"
+        marker.touch()
+        # A peer receipt must fail even under an explicit trial selection.
+        with self.assertRaises(client.Unavailable):
+            self.profile.player_files()
+        record = {"layout": "game", "player": hashlib.sha256(self.player.read_bytes()).hexdigest(),
+                  "image": hashlib.sha256(self.image.read_bytes()).hexdigest()}
+        default = client.Profile("vanilla", self.storage)
+        for new_receipt in (False, True):
+            if new_receipt:
+                record["simulation_trial"] = True
+            self.stamp.write_bytes(json.dumps(record, sort_keys=True).encode())
+            self.assertEqual(self.profile.player_files(), (self.player, self.image))
+            with patch.object(client.subprocess, "run") as launch:
+                with self.assertRaises(client.Unavailable):
+                    default.play_local(self.game, native=self.base)
+                with self.assertRaises(client.Unavailable):
+                    default.boot(self.game, native=self.base)
+                launch.assert_not_called()
+        marker.unlink()
+        with self.assertRaises(client.Unavailable):
+            self.profile.player_files()
+        with self.assertRaises(client.Unavailable):
+            client.managed_player(self.build, self.image)
+
+    def test_missing_receipt_cannot_fall_back_to_trial(self):
+        self.stamp.unlink()
+        (self.build / ".s4-player-trial-v1").touch()
+        with self.assertRaises(client.Unavailable):
+            client.managed_player(self.build, self.image)
+
     def test_recheck_on_every_action(self):
         self.assertEqual(self.profile.player_files(), (self.peer, self.image))
         for path in (self.peer, self.image, self.stamp):
