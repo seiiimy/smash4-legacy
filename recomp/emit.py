@@ -118,7 +118,7 @@ class Emitter:
     def __init__(self, program, *, widened_single=False, multi_transfer=False, batch_reverse=False,
                  adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False,
                  inline_leaves=False, local_indices=(), fold_countdowns=False, paired_math=False,
-                 store_groups=False, inline_transfers=False, scalar_mac=False, single_copy=False):
+                 store_groups=False, inline_transfers=False, scalar_mac=False, single_copy=False, memory_runs=False):
         self.p = program
         self.paired_math = paired_math
         self.math_sites = 0
@@ -126,6 +126,8 @@ class Emitter:
         self.multi_transfer = multi_transfer
         self.batch_reverse = batch_reverse
         self.uses_reverse = False
+        self.memory_runs = memory_runs
+        self.memory_sites = self.memory_accesses = self.memory_writes = 0
         self.store_groups = store_groups
         self.store_runs = self.store_count = 0
         self.inline_transfers = inline_transfers
@@ -226,6 +228,90 @@ class Emitter:
         return f"ppc::reverse_lc_prefix(c, {R(base)}, {R(count)});"
 
     _store_widths = {"stb": 1, "sth": 2, "stw": 4, "stfs": 4, "stfd": 8}
+
+    _load_widths = {"lbz": 1, "lhz": 2, "lha": 2, "lwz": 4, "lfs": 4, "lfd": 8}
+    _run_widths = {**_load_widths, **_store_widths}
+
+    @staticmethod
+    def _between_accesses(op, base):
+        # Only scalar register operations that leave the run base alone.
+        # A zero address register denotes an immediate displacement.
+        if op.op in ("cmpli", "cmpi", "cmpl", "cmp"):
+            return True
+        if op.op in ("addi", "addis", "add", "subf"):
+            return not base or op.f["rd"] != base
+        if op.op in ("or", "ori", "oris", "xor", "xori", "xoris", "and", "rlwinm"):
+            return not base or op.f["ra"] != base
+        return False
+
+    def _memory_run(self, code, pos, labels):
+        base = code[pos][1].f["ra"]
+        low = high = code[pos][1].f["simm"]
+        accesses = loads = 0
+        last = pos
+        written = []
+        for j in range(pos, min(pos + 8, len(code))):
+            pc, op = code[j]
+            if not op or (j != pos and pc in labels):
+                break
+            if op.op not in self._run_widths:
+                if j == last+1 and self._between_accesses(op, base):
+                    continue
+                break
+            if op.f["ra"] != base:
+                break
+            start = op.f["simm"]
+            end = start + self._run_widths[op.op]
+            if max(high, end) - min(low, start) > 4096:
+                break
+            low, high = min(low, start), max(high, end)
+            accesses += 1
+            last = j
+            if op.op in self._store_widths:
+                written.append((start, end))
+            else:
+                loads += 1
+                if base and op.op not in ("lfd", "lfs") and op.f["rd"] == base:
+                    break   # this load must be the final instruction
+        if accesses < 2 or not loads:
+            return None
+        first = min(a for a, _ in written) - low if written else 0
+        end = max(b for _, b in written) - low if written else 0
+        addr = ea_d({"ra": base, "simm": low})
+        lines = [f"  ppc::memory_run<{high-low}, {first}, {end}>(c, m, {addr}, [&](auto run) {{"]
+        for pc, op in code[pos:last+1]:
+            if op.op in self._run_widths:
+                line = self._run_access(op, op.f["simm"] - low)
+            else:
+                line = self.insn(pc, op)
+            lines.append("    " + line)
+            if self.widened_single:
+                if op.op in WIDENED:
+                    self.wide.add(op.f["fd"])
+                elif op.op not in PRESERVE:
+                    self.wide.clear()
+        lines.append("  });")
+        self.memory_sites += 1
+        self.memory_accesses += accesses
+        self.memory_writes += len(written)
+        return last - pos + 1, lines
+
+    def _run_access(self, op, offset):
+        reg = op.f["rd"]
+        bits = self._run_widths[op.op] * 8
+        args = f"uint{bits}_t, {offset}"
+        if op.op in self._store_widths:
+            value = {"stb": f"uint8_t({R(reg)})", "sth": f"uint16_t({R(reg)})", "stw": R(reg),
+                     "stfs": f"ppc::to_single({F0(reg)})", "stfd": U0(reg)}[op.op]
+            return f"run.template write<{args}>({value});"
+        value = f"run.template read<{args}>()"
+        if op.op == "lfs":
+            return f"{F0(reg)} = {F1(reg)} = ppc::from_single({value});"
+        if op.op == "lfd":
+            return f"{U0(reg)} = {value};"
+        if op.op == "lha":
+            value = f"uint32_t(int32_t(int16_t({value})))"
+        return f"{R(reg)} = {value};"
 
     def _store_group(self, code, pos, labels):
         # Plain D-form only. Sources are register reads with no updates.
@@ -351,6 +437,14 @@ class Emitter:
                 if group:
                     count, text = group
                     out.append("  " + text)
+                    for _ in range(count-1):
+                        _, last = next(instructions)
+                    continue
+            if self.memory_runs and i.op in self._run_widths:
+                run = self._memory_run(code, (a-lo)//4, labels)
+                if run:
+                    count, lines = run
+                    out.extend(lines)
                     for _ in range(count-1):
                         _, last = next(instructions)
                     continue

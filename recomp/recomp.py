@@ -34,7 +34,7 @@ def _start_worker(rpx_path, folder):
     out_dir = pathlib.Path(folder)
 
 
-def _write_file(job, *, store_groups=False, inline_transfers=False, scalar_mac=False, single_copy=False):
+def _write_file(job, *, store_groups=False, inline_transfers=False, scalar_mac=False, single_copy=False, memory_runs=False):
     # Private comparison scripts also pass the original four-field jobs.
     if 4 <= len(job) < 12:
         job = (*job, *([False] * (12-len(job))))
@@ -46,7 +46,7 @@ def _write_file(job, *, store_groups=False, inline_transfers=False, scalar_mac=F
                 inline_leaves=inline_leaves, local_indices=range(first, last),
                 fold_countdowns=fold_countdowns, paired_math=paired_math,
                 store_groups=store_groups, inline_transfers=inline_transfers, scalar_mac=scalar_mac,
-                single_copy=single_copy)
+                single_copy=single_copy, memory_runs=memory_runs)
     body, bad, own = [], [], set()
     for i in range(first, last):
         text, b = e.function(i)
@@ -67,6 +67,8 @@ def _write_file(job, *, store_groups=False, inline_transfers=False, scalar_mac=F
         helper += '#include "reverse_words.h"\n'
     if any(e.adjacent_sites.values()):
         helper += '#include "adjacent_psq.h"\n'
+    if e.memory_sites:
+        helper += '#include "memory_run.h"\n'
     if e.store_runs:
         helper += '#include "store_group.h"\n'
     if e.transfer_sites:
@@ -88,6 +90,9 @@ def _write_file(job, *, store_groups=False, inline_transfers=False, scalar_mac=F
         counts["paired_products"] = e.product_sites
     if fold_countdowns:
         counts["countdowns"] = e.countdown_sites
+    if memory_runs:
+        counts.update(memory_sites=e.memory_sites, memory_accesses=e.memory_accesses,
+                      memory_writes=e.memory_writes)
     if single_copy:
         counts["single_copy"] = e.copy_sites
     if scalar_mac:
@@ -95,7 +100,7 @@ def _write_file(job, *, store_groups=False, inline_transfers=False, scalar_mac=F
     if inline_leaves:
         counts["inline_leaves"] = e.leaf_sites
     return (*result, counts) if (e.adjacent_ops or paired_products or inline_leaves or fold_countdowns
-                                 or paired_math or store_groups or inline_transfers or scalar_mac or single_copy) else result
+                                 or paired_math or store_groups or inline_transfers or scalar_mac or single_copy or memory_runs) else result
 
 
 def main():
@@ -123,6 +128,8 @@ def main():
                     help="experimental: process both lanes of paired arithmetic with one operation")
     ap.add_argument("--paired-products", action="store_true",
                     help="experimental: pack independent paired multiplies followed by a paired sum")
+    ap.add_argument("--memory-runs", action="store_true",
+                    help="experimental: check one RAM span for ordered scalar loads and stores")
     ap.add_argument("--single-copy", action="store_true",
                     help="experimental: combine bounded scalar single copies between polls")
     ap.add_argument("--scalar-mac", action="store_true",
@@ -159,7 +166,7 @@ def main():
     # Every worker holds its own copy of the game, so the default stays small.
     n = min(args.jobs or min(4, os.cpu_count() or 1), len(jobs))
     writer = functools.partial(_write_file, store_groups=args.store_groups, inline_transfers=args.inline_transfers,
-                               scalar_mac=args.scalar_mac, single_copy=args.single_copy)
+                               scalar_mac=args.scalar_mac, single_copy=args.single_copy, memory_runs=args.memory_runs)
     if n > 1:
         with multiprocessing.Pool(n, _start_worker, (args.rpx, args.out)) as pool:
             results = pool.map(writer, jobs, chunksize=1)
@@ -250,6 +257,10 @@ void register_functions();
         report.update(paired_products=True, paired_product_sites=sum(r[5]["paired_products"] for r in results))
     if args.fold_countdowns:
         report.update(fold_countdowns=True, countdown_sites=sum(r[5]["countdowns"] for r in results))
+    if args.memory_runs:
+        report.update(memory_runs=True, memory_sites=sum(r[5]["memory_sites"] for r in results),
+                      memory_accesses=sum(r[5]["memory_accesses"] for r in results),
+                      memory_writes=sum(r[5]["memory_writes"] for r in results))
     if args.single_copy:
         report.update(single_copy=True, single_copy_sites=sum(r[5]["single_copy"] for r in results))
     if args.scalar_mac:
