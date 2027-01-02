@@ -62,7 +62,7 @@ void test() {
 void bench(unsigned loads, unsigned stores) {
   Context c{};
   Memory m{};
-  for (unsigned i=0; i<m.size(); i+=4) st32(c,m.data(),i,0x3f000000u+i);
+  for (unsigned i=0; i<m.size(); i+=4) st32(c,m.data(),i,(i*2654435761u) & (1u<<31) ? (i&4u ? 0x80000000u : 0u) : 0x3f000000u+i);
   using Clock = std::chrono::steady_clock;
   double samples[11];
   for (auto& ns : samples) {
@@ -85,5 +85,7 @@ int main(int argc, char** argv) {
     bench(10,1);
     bench(3,2);
     bench(8,8);
+    bench(8,0);
+    bench(0,8);
   }
 }

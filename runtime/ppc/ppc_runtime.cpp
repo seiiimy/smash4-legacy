@@ -75,7 +75,12 @@ void psq_load(Context& c, uint8_t* m, uint32_t ea, uint32_t rd, uint32_t w, uint
   const auto raw = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(m + ea));
   const auto lanes = _mm_shuffle_epi8(raw, _mm_setr_epi8(3,2,1,0,7,6,5,4,-1,-1,-1,-1,-1,-1,-1,-1));
   const auto exp = _mm_set1_epi32(0x7f800000);
+#if defined(S4_TESTZ)
+  const auto special = _mm_cmpeq_epi32(_mm_and_si128(lanes, exp), exp);
+  if (S4_LIKELY(_mm_testz_si128(special,special))) {
+#else
   if (S4_LIKELY(!_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_and_si128(lanes, exp), exp)))) {
+#endif
     auto widened = _mm_cvtps_pd(_mm_castsi128_ps(lanes));
     std::memcpy(&c.f[rd], &widened, sizeof widened);
     return;
@@ -142,10 +147,22 @@ void psq_store(Context& c, uint8_t* m, uint32_t ea, uint32_t rs, uint32_t w, uin
   std::memcpy(&raw, &c.f[rs], sizeof raw);
   const auto high = _mm_srli_epi64(raw,32);
   const auto mag = _mm_and_si128(high,_mm_set1_epi32(0x7fffffff));
+#if defined(S4_BLEND)
+  const auto keep = _mm_cmpgt_epi32(mag,_mm_set1_epi32(0x380fffff));
+  const auto masked = _mm_and_si128(raw,_mm_shuffle_epi32(keep, _MM_SHUFFLE(2,2,0,0)));
+  const auto converted = _mm_or_si128(_mm_and_si128(_mm_srli_epi64(masked,29),_mm_set1_epi32(0x3fffffff)),
+                                       _mm_and_si128(high,_mm_set1_epi32(int(0xc0000000u))));
+#elif defined(S4_MINI)
+  const auto keep = _mm_cmpgt_epi32(mag,_mm_set1_epi32(0x380fffff));
+  const auto bits = _mm_and_si128(keep,_mm_set1_epi32(0x3fffffff));
+  const auto converted = _mm_or_si128(_mm_and_si128(bits,_mm_srli_epi64(raw,29)),
+                                      _mm_and_si128(high,_mm_set1_epi32(int(0xc0000000u))));
+#else
   const auto keep = _mm_cmpgt_epi32(mag,_mm_set1_epi32(0x380fffff));
   const auto payload = _mm_and_si128(_mm_srli_epi64(raw,29),_mm_set1_epi32(0x3fffffff));
   const auto sign_exp = _mm_and_si128(high,_mm_set1_epi32(int(0xc0000000u)));
   const auto converted = _mm_or_si128(sign_exp,_mm_and_si128(payload,keep));
+#endif
   auto bytes = _mm_shuffle_epi8(converted,_mm_setr_epi8(3,2,1,0,11,10,9,8,-1,-1,-1,-1,-1,-1,-1,-1));
   _mm_storel_epi64(reinterpret_cast<__m128i*>(m + ea),bytes);
   g_dirty[ea >> PAGE_SHIFT] = g_dirty[(ea+7) >> PAGE_SHIFT] = 1;
