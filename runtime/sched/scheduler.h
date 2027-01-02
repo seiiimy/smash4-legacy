@@ -12,6 +12,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "ppc.h"
+#ifdef S4_TRACE_WAITS
+#include <source_location>
+#endif
 
 namespace sched {
 
@@ -84,7 +87,13 @@ bool on_thread();
 #if defined(S4_LOCAL_MUTEX_PAIR) && S4_LOCAL_MUTEX_PAIR
 uint32_t running_handle();  // Zero on the host. Valid only until the next scheduling point.
 #endif
-bool wait(uint32_t key, uint64_t ticks = NEVER, uint32_t owner = 0);   // false: time ran out
+// False when time ran out. The diagnostic identifies even calls sharing one queue.
+#ifdef S4_TRACE_WAITS
+bool wait(uint32_t key, uint64_t ticks = NEVER, uint32_t owner = 0,
+          std::source_location site = std::source_location::current());
+#else
+bool wait(uint32_t key, uint64_t ticks = NEVER, uint32_t owner = 0);
+#endif
 void sleep(uint64_t ticks);
 void yield();                                 // lets equals on this core go first
 bool join(uint32_t handle, uint32_t* exit_value);
