@@ -439,7 +439,7 @@ class TagPilot(unittest.TestCase):
                     self.assertNotIn("--legacy-jump-window", command)
                     self.assertNotIn("--legacy-jump-tags", command)
                     for key, value in ((flag, "0,10"), ("--legacy-jump-buttons", buttons),
-                                       ("--legacy-movement", str(path)), ("--legacy-gravity", "yes"),
+                                       ("--legacy-movement", str(path.resolve())), ("--legacy-gravity", "yes"),
                                        ("--legacy-jump-momentum", "yes")):
                         self.assertEqual(command.count(key), 1)
                         self.assertEqual(command[command.index(key) + 1], value)
