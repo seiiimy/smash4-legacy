@@ -19,6 +19,12 @@
 #include <string>
 #include <utility>
 
+#if defined(S4_PRIVATE_ATTACHMENT_TRACE) && S4_PRIVATE_ATTACHMENT_TRACE
+namespace gfx::attachment_trace {
+void begin(uint64_t);
+void finish(uint64_t, uint64_t);
+}
+#endif
 namespace driver {
 class Pictures {
 public:
@@ -86,6 +92,9 @@ public:
     return nullptr;
   }
   void before(uint64_t frame) {
+#if defined(S4_PRIVATE_ATTACHMENT_TRACE) && S4_PRIVATE_ATTACHMENT_TRACE
+    if (card_ && !sides_) gfx::attachment_trace::begin(frame);
+#endif
     // The game's notes about what it wrote went by unheard while nothing was drawn. This one is only for the caches of the
     // chip, so it says nothing about surfaces: whether the game wrote over one is seen when it is used.
     const uint32_t everything[] = {gfx::MARK | uint32_t(gfx::INVALIDATE) << 12 | 3, 2, 0, 0xFFFFFFFF};
@@ -101,6 +110,9 @@ public:
     spent_ += std::chrono::steady_clock::now() - start;
   }
   void after(uint64_t frame, bool sample_only = false) {
+#if defined(S4_PRIVATE_ATTACHMENT_TRACE) && S4_PRIVATE_ATTACHMENT_TRACE
+    if (card_ && !sides_) gfx::attachment_trace::finish(bridge_->scan().on_card(1), bridge_->scan().on_card(4));
+#endif
     auto seconds = [](std::chrono::steady_clock::duration d) { return std::chrono::duration<double>(d).count(); };
     watch_.after(frame, *bridge_, card_.get(), {seconds(spent_), seconds(written_)});
     const uint64_t clears = bridge_->surfaces().scene_clears - std::exchange(clears_, bridge_->surfaces().scene_clears);

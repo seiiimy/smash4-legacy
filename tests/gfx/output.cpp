@@ -3530,6 +3530,12 @@ static void movie_planes(gfx::Card* device = nullptr) {
         "NV12 red and blue channels");
 }
 
+#if defined(S4_PRIVATE_ATTACHMENT_TRACE) && S4_PRIVATE_ATTACHMENT_TRACE
+namespace gfx::attachment_trace {
+void begin(uint64_t);
+void finish(uint64_t, uint64_t);
+}
+#endif
 int main(int argc, char** argv) {
   if (!state::init()) return 2;
   movie_planes();
@@ -3549,6 +3555,21 @@ int main(int argc, char** argv) {
   call("GX2InitFetchShaderEx", {FETCH, STREAM, 2, ATTRS, 0, 0});
   set(ATTRS + 28, {0}); set(ATTRS + 60, {0});
   call("GX2InitFetchShaderEx", {FETCH + 0x40, STREAM + 0x80, 2, ATTRS, 0, 0});
+#if defined(S4_PRIVATE_ATTACHMENT_TRACE) && S4_PRIVATE_ATTACHMENT_TRACE
+  if (card && argc == 3) {
+    gfx::attachment_trace::begin(17);
+    Stage s;
+    s.full(RED);
+    call("GX2CopyColorBufferToScanBuffer", {COLOR, 1});
+    s.full(std::string(argv[2]) == "change" ? RED : GREEN);
+    call("GX2CopyColorBufferToScanBuffer", {COLOR, 4});
+    const uint32_t swap[] = {gfx::head(gfx::SWAP, 0)};
+    s.bridge.submit(swap, 1);
+    const auto tv = s.bridge.scan().on_card(1), pad = s.bridge.scan().on_card(4);
+    gfx::attachment_trace::finish(tv, pad);
+    return tv && pad && tv != pad ? 0 : 1;
+  }
+#endif
   for (const auto& [name, run] : std::initializer_list<std::pair<const char*, void (*)()>>{
            {"depth", depth}, {"stencil", stencil}, {"blending", blending}, {"sides", sides}, {"limits", limits},
            {"conditional signs", conditional_signs}, {"extended inputs", extended_inputs}, {"scene history", scene_history},
