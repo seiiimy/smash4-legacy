@@ -1,0 +1,59 @@
+name: Keep printed roster counts separate from runtime approval
+"on":
+  push:
+    branches: [hero/check-horizontal-494]
+permissions: {}
+jobs:
+  cpu:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang++]
+    steps:
+      - name: Test isolated public source with synthetic inputs
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          grep -m1 'model name' /proc/cpuinfo
+          grep -qw avx2 /proc/cpuinfo
+          export PYTHONDONTWRITEBYTECODE=1
+          cd "$GITHUB_WORKSPACE"
+          for file in test_hero_ground test_roster_reconcile; do
+            python3 -B "tests/$file.py" -v
+          done
+          python3 -B tools/hero_ground.py --help
+  win:
+
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - name: Get the selected public revision
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch --no-tags --depth=1 origin "$env:GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          if ((git rev-parse HEAD) -ne "$env:GITHUB_SHA") { throw 'Revision mismatch' }
+      - name: Check side tilts and smashes on synthetic tables
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($name in 'test_hero_ground','test_roster_reconcile') {
+            python -B "tests/$name.py" -v
+            if ($LASTEXITCODE) {throw "Failed $name"}
+          }
+          python -B tools/hero_ground.py --help
+          if ($LASTEXITCODE) {throw "CLI failed"}
