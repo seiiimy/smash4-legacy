@@ -8,6 +8,8 @@ No live title, approval, moving-model playback or real alternate is inferred.
 import argparse
 from collections import Counter
 import json
+import math
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -19,18 +21,56 @@ import level
 from dump import Dump, need
 
 
+def reference(layouts, parts):
+    """Compare decoded LVD words before either of the two look copies is written."""
+    for family in ("camera", "blast"):
+        fields = []
+        for form, one in enumerate(layouts):
+            for zone, words in enumerate(one[family]):
+                key = f"{form} {zone}"
+                fields.extend((f"{key} {side}", value) for side, value in
+                              zip(("left", "right", "top", "bottom"), words[-4:], strict=True))
+        need(parts[family] == fields, family, "boundary export differs from source")
+    # Placed coordinates and model references live in the collision export.
+    # Compare their raw bits as well as all vertices, including supplemental forms.
+    collision = dict(parts["collision"])
+    need(len(collision) == len(parts["collision"]), "collision", "duplicate export key")
+    for form, one in enumerate(layouts):
+        def match(prefix, words):
+            for i, value in enumerate(words):
+                need(collision.get(f"{form} {prefix} {i}") == value, "collision", "source word differs")
+        for family in ("camera", "blast"):
+            for zone, words in enumerate(one[family]):
+                match(f"{family} {zone} placed", words[:-4])
+        for piece, body in enumerate(one["collisions"]):
+            match(f"piece {piece} placed", body["placed"])
+            for vertex, xy in enumerate(body["vertices"]):
+                match(f"piece {piece} vertices {vertex}", xy)
+
+
 def expected(one, counts):
+    for family in ("camera", "blast"):
+        zones = one[family]
+        need(zones or not one["collisions"], family, "missing boundary in collision layout")
+        for words in zones:
+            need(len(words) >= 4, family, "incomplete rectangle")
+            box = struct.unpack(">4f", struct.pack(">4I", *words[-4:]))
+            need(all(map(math.isfinite, box)) and box[0] < box[1] and box[3] < box[2],
+                 family, "nonfinite or inverted boundary")
+        counts[family + "_sides"] += 4 * len(zones)
     if not one["collisions"]:
         counts["supplemental"] += 1
         return
-    need(len(one["camera"]) == len(one["blast"]) == 1, "layout", "unhandled camera or blast count")
     counts["forms"] += 1
     counts["motion_refs"] += bool(one["models"])
     counts["points"] += 2 * stages.PORTS
     counts["sides"] += 4
     for piece in one["collisions"]:
         counts["ledges"] += len(piece["ledges"])
-        v = piece["vertices"]
+        # Match C++ segment math: signed zeros are the same position.
+        # reference() still requires every original bit in the export.
+        v = [struct.unpack(">2f", struct.pack(">2I", *xy)) for xy in piece["vertices"]]
+        need(all(math.isfinite(x) and math.isfinite(y) for x, y in v), "collision", "nonfinite vertex")
         for a, b in zip(v, v[1:]):
             if a == b:
                 counts["degenerate"] += 1
@@ -57,10 +97,12 @@ def probe(program, dump, scratch):
         root = Path(temp)
         for i, name in enumerate(names):
             files, read = stages.legal(dump, name)
-            for p in sorted(files):
-                if p.startswith("param/") and p.endswith(".lvd"):
-                    expected(level.read(read(p), name), counts)
+            layouts = [level.read(read(p), name) for p in sorted(files)
+                       if p.startswith("param/") and p.endswith(".lvd")]
+            for layout in layouts:
+                expected(layout, counts)
             parts = stages.geometry(files, read, name)
+            reference(layouts, parts)
             # Control = modelled visual-only alternate with the exact same
             # exported geometry. Neither the ID nor the look is approved.
             for look in ("legal", "control"):
@@ -70,7 +112,7 @@ def probe(program, dump, scratch):
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) |
                               getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
         need(test.returncode == 0, "worker", test.stderr.strip()[:180])
-        keys = "stages forms points ledges edges slopes vertical degenerate sides".split()
+        keys = "stages forms points ledges edges slopes vertical degenerate sides camera_sides blast_sides".split()
         measured = list(map(int, test.stdout.split()))
         need(measured == [counts[k] for k in keys], "probe", f"independent totals differ {measured}")
         return dict(counts, rejection_cases=len(names)*5, changed_restore_cases=len(names)*5,

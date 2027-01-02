@@ -50,7 +50,7 @@ def run(program, scratch):
     with tempfile.TemporaryDirectory(dir=scratch) as temp:
         root = Path(temp)
 
-        def check(legal, control, valid=False):
+        def check(legal, control, valid=False, sides="4 4"):
             nonlocal cases
             stages.write(root / "0/legal", legal)
             stages.write(root / "0/control", control)
@@ -58,7 +58,7 @@ def run(program, scratch):
                                     cwd=root, timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
                                     | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
             if valid:
-                if result.returncode or result.stdout.strip() != "1 1 4 2 2 1 0 0 4":
+                if result.returncode or result.stdout.strip() != "1 1 4 2 2 1 0 0 4 " + sides:
                     raise ValueError("invented control was not accepted")
             elif result.returncode != 1 or not result.stderr.startswith("stage ordinal 0: "):
                 raise ValueError("expected a clean rejection")
@@ -89,8 +89,30 @@ def run(program, scratch):
         for part in ("spawns", "ledges", "collision"):
             truncated = clean | {part: clean[part][:-1]}
             check(truncated, truncated)
+        for part in ("camera", "blast"):
+            extra = deepcopy(clean)
+            extra[part] += [(name.replace("0 0 ", "0 1 "), word) for name, word in clean[part]]
+            check(extra, extra, valid=True, sides="8 4" if part == "camera" else "4 8")
+            for bad in (bits(float("nan")), bits(-50)):
+                changed = deepcopy(extra)
+                name, _ = changed[part][-3]  # only the second right edge is broken
+                changed[part][-3] = name, bad
+                check(changed, changed)
+            for prefix in ("0 2 ", "1 0 "):
+                gap = deepcopy(clean)
+                gap[part] += [(k.replace("0 0 ", prefix), v) for k, v in clean[part]]
+                check(gap, gap)
+            reordered = deepcopy(extra)
+            reordered[part][-2:] = reversed(reordered[part][-2:])
+            check(reordered, reordered)
+        supplemental = deepcopy(clean)
+        supplemental["collision"].append(("1 pieces 0", 0))
+        supplemental["camera"] += [(n.replace("0 0 ", "1 0 "), v) for n, v in clean["camera"]]
+        check(supplemental, supplemental, valid=True, sides="8 4")
+        supplemental["camera"][-1] = "1 0 bottom", bits(float("inf"))
+        check(supplemental, supplemental)
         check(clean, clean, valid=True)
-    return dict(synthetic_controls=2, malformed_rejected=cases, approved=False)
+    return dict(synthetic_controls=5, malformed_rejected=cases, approved=False)
 
 
 if __name__ == "__main__":

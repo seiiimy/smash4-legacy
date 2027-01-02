@@ -18,7 +18,7 @@ void check(bool ok, std::source_location loc = std::source_location::current()) 
     if (!ok) throw std::runtime_error("failure at line " + to_string(loc.line()));
 }
 struct Counts {
-    unsigned stages{}, forms{}, points{}, ledges{}, edges{}, slopes{}, vertical{}, degenerate{}, sides{};
+    unsigned stages{}, forms{}, points{}, ledges{}, edges{}, slopes{}, vertical{}, degenerate{}, sides{}, camera_sides{}, blast_sides{};
 };
 struct Fields {
     std::map<string,uint32_t> values;
@@ -82,13 +82,33 @@ void limits(const Fields& bounds, const string& key, bool blast, Trace& out) {
         }
     }
 }
+// Consume the exported order exactly. A missing zone, skipped index or
+// leftover side cannot disappear by virtue of being outside rectangle zero.
+void zones(const std::vector<Field>& rows, size_t& cursor, const Fields& values,
+           const string& prefix, bool required, bool blast, Trace& out, unsigned& sides) {
+    unsigned n=0;
+    while (cursor<rows.size() && rows[cursor].name.starts_with(prefix)) {
+        const auto key=prefix+to_string(n++)+" ";
+        for (const char* side : {"left","right","top","bottom"}) {
+            check(cursor<rows.size() && rows[cursor].name==key+side);
+            ++cursor;
+        }
+        limits(values,key,blast,out);
+        sides+=4;
+    }
+    check(!required || n);
+}
 Trace simulate(const Geometry& g, Counts& counts) {
     Fields c(g.collision), ledges(g.ledges), spawns(g.spawns), camera(g.camera), blast(g.blast);
     Trace out;
+    size_t camera_at=0, blast_at=0;
+    const auto previous=counts.forms;
     for (unsigned form=0; ; ++form) {
         auto prefix=to_string(form)+" ";
         if (!c.values.contains(prefix+"pieces 0")) break;
         auto pieces=c.count(prefix+"pieces 0");
+        zones(g.camera,camera_at,camera,prefix,pieces!=0,false,out,counts.camera_sides);
+        zones(g.blast,blast_at,blast,prefix,pieces!=0,true,out,counts.blast_sides);
         if (!pieces) continue;
         ++counts.forms;
         for (auto name : {"starts ", "respawns "}) for (int port=0; port<PORTS; ++port) {
@@ -100,9 +120,7 @@ Trace simulate(const Geometry& g, Counts& counts) {
             out.push_back(spawns.number(key+to_string(n-1)));
             ++counts.points;
         }
-        limits(camera,prefix+"0 ",false,out);
-        limits(blast,prefix+"0 ",true,out);
-        counts.sides+=4;
+        counts.sides+=4;  // historical coverage per collision form
         unsigned cliffs=0;
         for (unsigned i=0; i<pieces; ++i) {
             auto piece=prefix+"piece "+to_string(i)+" ";
@@ -127,7 +145,7 @@ Trace simulate(const Geometry& g, Counts& counts) {
         check(cliffs==ledges.count(prefix+"count 0"));
         counts.ledges+=cliffs;
     }
-    check(!out.empty());
+    check(counts.forms>previous && camera_at==g.camera.size() && blast_at==g.blast.size());
     return out;
 }
 struct Catalog final : StageCatalog {
@@ -186,5 +204,6 @@ int main(int argc,char** argv) {
         return 1;
     }
     std::cout << n.stages << ' ' << n.forms << ' ' << n.points << ' ' << n.ledges << ' ' << n.edges
-              << ' ' << n.slopes << ' ' << n.vertical << ' ' << n.degenerate << ' ' << n.sides << '\n';
+              << ' ' << n.slopes << ' ' << n.vertical << ' ' << n.degenerate << ' ' << n.sides
+              << ' ' << n.camera_sides << ' ' << n.blast_sides << '\n';
 }
