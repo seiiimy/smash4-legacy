@@ -92,9 +92,21 @@ static inline double wide_mac(double a, double k, double b) {
 """
 
 
+# Small integer leaves and ordinary register/memory accessors. All use
+# the regular instruction emitter, including fault paths and record bits.
+# No calls, jumps, polls, special registers or rounding specializations.
+LEAF_OPS = frozenset("""
+    addi addis add subf neg or ori oris xor xori xoris and andi_rc andis_rc
+    rlwinm rlwimi extsb extsh cntlzw cmp cmpi cmpl cmpli
+    lwz lbz lhz lha stw stb sth lwzx lbzx lhzx lhax stwx stbx sthx
+    lfs lfd stfs stfd
+""".split())
+
+
 class Emitter:
     def __init__(self, program, *, widened_single=False, multi_transfer=False, batch_reverse=False,
-                 adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False):
+                 adjacent_psq_stores=False, adjacent_psq_loads=False, paired_products=False,
+                 inline_leaves=False, local_indices=()):
         self.p = program
         self.widened_single = widened_single
         self.multi_transfer = multi_transfer
@@ -108,6 +120,9 @@ class Emitter:
         self.adjacent_sites = {"psq_st": 0, "psq_l": 0}
         self.paired_products = paired_products
         self.product_sites = 0
+        self.inline_leaves = inline_leaves
+        self.local_indices = local_indices
+        self.leaf_sites = 0
         self.wide = set()
         self.uses_wide_mac = False
         self.used = set()        # functions named in the current file
@@ -281,6 +296,24 @@ class Emitter:
             return "%s(c, m);" % fname(t)
         return "ppc::call(c, m, %s);" % hexs(t)     # not code we know: the runtime reports it
 
+    def _linked(self, t):
+        """Expose a short cross-unit body at a direct link, keeping LR and return checks."""
+        p = self.p
+        if not self.inline_leaves or t in p.rpx.import_at or t not in p.is_start or t in p.setjmp:
+            return self._go(t)
+        i = p.index_of(t)
+        if (i is None or i in self.local_indices or i in p.longjmp or p.entries.get(i)
+                or p.switch.get(i) or p.start[i] != t):
+            return self._go(t)
+        end = p.end[i]
+        if end - t not in (4, 8, 12, 16, 20) or p.word(end - 4) != 0x4E800020:  # plain blr
+            return self._go(t)
+        body = [(a, decode(a, p.word(a))) for a in range(t, end - 4, 4)]
+        if any(op is None or op.op not in LEAF_OPS for _, op in body):
+            return self._go(t)
+        self.leaf_sites += 1
+        return "{ " + " ".join(self.insn(a, op) for a, op in body) + " }"
+
     def _call(self, a, target):
         return "c.lr = %s; %s ppc::returned(c, %s);" % (hexs(a + 4), target, hexs(a + 4))
 
@@ -313,7 +346,7 @@ class Emitter:
                 return "c.lr = %s;" % hexs(t)
             if t in self.p.setjmp:
                 return "kept = c.r[1]; " + self._call(a, self._go(t))
-            return self._call(a, self._go(t))
+            return self._call(a, self._linked(t))
         if op == "bc":
             t = self.p.branch_target(a, i.raw)
             if not i.lk:
@@ -321,7 +354,7 @@ class Emitter:
             # LR is written whether or not the branch is taken
             if t == a + 4:
                 return self._if(f, ";") + " c.lr = %s;" % hexs(t)
-            return "c.lr = %s; " % hexs(a + 4) + self._if(f, self._go(t) + " ppc::returned(c, %s);" % hexs(a + 4))
+            return "c.lr = %s; " % hexs(a + 4) + self._if(f, self._linked(t) + " ppc::returned(c, %s);" % hexs(a + 4))
         if op == "bclr":
             if i.lk:
                 return "{ const uint32_t t = c.lr & ~3u; c.lr = %s; %s }" % (hexs(a + 4), self._if(f, "ppc::call(c, m, t);"))
