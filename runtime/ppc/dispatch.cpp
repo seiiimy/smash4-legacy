@@ -5,7 +5,13 @@
 namespace ppc {
 uint8_t* g_memory;
 
+#if defined(S4_LOCAL_REGION_WORD) && S4_LOCAL_REGION_WORD
+// Specialize width and direction within each cold word helper. This
+// removes a second ABI boundary while keeping one checked translator.
+static S4_HOT uint8_t* translate_region(uint32_t ea, uint32_t bytes, bool write) {
+#else
 uint8_t* region(uint32_t ea, uint32_t bytes, bool write) {
+#endif
   uint32_t at;
   if (ea - MEM1_BASE < MEM1_SIZE && bytes <= MEM1_SIZE - (ea - MEM1_BASE)) at = RAM_SIZE + (ea - MEM1_BASE);
   else if (ea - BUCKET_BASE < BUCKET_SIZE && bytes <= BUCKET_SIZE - (ea - BUCKET_BASE)) at = RAM_SIZE + MEM1_SIZE + (ea - BUCKET_BASE);
@@ -17,6 +23,25 @@ uint8_t* region(uint32_t ea, uint32_t bytes, bool write) {
   }
   return g_memory + at;
 }
+
+#if defined(S4_LOCAL_REGION_WORD) && S4_LOCAL_REGION_WORD
+uint8_t* region(uint32_t ea, uint32_t bytes, bool write) {
+  return translate_region(ea, bytes, write);
+}
+template <> S4_RARE uint32_t load_rare<uint32_t>(Context& c, uint32_t ea) {
+  const uint8_t* p = translate_region(ea, 4, false);
+  if (!p) fatal(c, "read outside memory", ea);
+  uint32_t v;
+  std::memcpy(&v, p, sizeof v);
+  return swapped(v);
+}
+template <> S4_RARE void store_rare<uint32_t>(Context& c, uint32_t ea, uint32_t v) {
+  uint8_t* p = translate_region(ea, 4, true);
+  if (!p) fatal(c, "write outside memory", ea);
+  v = swapped(v);
+  std::memcpy(p, &v, sizeof v);
+}
+#endif
 
 uint8_t* span(uint32_t ea, uint32_t bytes, bool write) {
   if (ea >= RAM_SIZE || bytes > RAM_SIZE - ea) return region(ea, bytes, write);

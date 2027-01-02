@@ -113,6 +113,12 @@ template <typename T> S4_RARE void store_rare(Context& c, uint32_t ea, T v) {
   if (!p) fatal(c, "write outside memory", ea);
   v = swapped(v); std::memcpy(p, &v, sizeof v);
 }
+#if defined(S4_LOCAL_REGION_WORD) && S4_LOCAL_REGION_WORD
+// Opt-in whole-build diagnostic. Keep the main RAM fast path and
+// calling convention unchanged. Use the same flag in every translation unit.
+template <> S4_RARE uint32_t load_rare<uint32_t>(Context&, uint32_t);
+template <> S4_RARE void store_rare<uint32_t>(Context&, uint32_t, uint32_t);
+#endif
 template <typename T> S4_HOT T load(Context& c, uint8_t* m, uint32_t ea) {
   if (S4_LIKELY(ea <= RAM_SIZE - sizeof(T))) { T v; std::memcpy(&v, m + ea, sizeof v); return swapped(v); }
   return load_rare<T>(c, ea);

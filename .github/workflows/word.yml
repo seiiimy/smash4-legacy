@@ -1,0 +1,36 @@
+name: Check memory word translation in both configurations
+"on":
+  push:
+    branches: [hero/check-word-387]
+permissions: {}
+jobs:
+  test:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ${{ matrix.suite == 'arm' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [clang++, g++]
+    steps:
+      - name: Fetch only the public source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Check boundaries, faults and write tracking
+        shell: bash
+        env:
+          CXX: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          for flag in 0 1; do
+            "$CXX" -O2 -Iruntime/ppc -std=c++20 -Wall -Wextra -Werror -DS4_LOCAL_REGION_WORD="$flag" tests/oracle/region_word.cpp runtime/ppc/dispatch.cpp -o "$RUNNER_TEMP/check"
+            result="$("$RUNNER_TEMP/check")"
+            echo "mode=$flag $result"
+            test "$result" = 'region_word valid=102 rejected=78'
+          done
