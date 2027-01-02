@@ -296,6 +296,19 @@ int main(int argc, char** argv) {
     check(state::hash_memory() == restarted, "restart leaked into restored stream");
     const std::array<Bytes, 3> keys{bare, partial_idr(a, bare, 7), partial_idr(a, bare, 8)};
     state::save(101);
+    // The opening prepends the decoder configuration to an AUD-led IDR.
+    const auto sps = partial_idr(a, {}, 7);
+    const auto pps = partial_idr(a, {}, 8);
+    Bytes opening(sps.begin() + 6, sps.end());
+    opening.insert(opening.end(), pps.begin() + 6, pps.end());
+    opening.insert(opening.end(), sps.begin(), sps.begin() + 6);
+    opening.insert(opening.end(), bare.begin(), bare.end());
+    sample(opening, x, 3);
+    sample(b, y, 4);
+    check(state::load(101), "restore after configuration prefix");
+    opening.insert(opening.begin(), sps.begin() + 6, sps.end());
+    reject_picture(opening, "accepted extra header before delimiter");
+    check(state::load(101), "restore after invalid configuration prefix");
     play_groups(false, keys, b, x, y);
     const auto final = state::hash_memory();
     check(state::load(101), "rewind over multiple IDRs");

@@ -1093,13 +1093,15 @@ struct VideoUnit {
   bool read(Context& c, uint32_t p, uint32_t n, VideoSets& sets) {
     const auto* bytes = ppc::span(p, n, false);
     uint32_t start = 0, header = 0;
-    bool first_nal = true;
+    // The opening can prepend one SPS/PPS pair to an AUD-led picture.
+    enum class Prefix { Empty, Sps, SpsPps, Other };
+    auto prefix = Prefix::Empty;
     auto consume = [&](uint32_t end) {
       if (header + 1 >= end || (bytes[header] & 0x80)) return false;
       const auto kind = bytes[header] & 31;
       Stream bits{c, p + header + 1, p + end};
       if (kind == 9) {
-        if (!first_nal) return false;
+        if (prefix != Prefix::Empty && prefix != Prefix::SpsPps) return false;
         after_aud = after_sps = end;
       } else if (kind == 7 || kind == 8) {
         if (type) return false;
@@ -1131,7 +1133,10 @@ struct VideoUnit {
       const uint32_t at = i >= 3 && !bytes[i - 3] ? i - 3 : i - 2;
       if (header) {
         if (!consume(at)) return false;
-        first_nal = false;
+        const auto kind = bytes[header] & 31;
+        if (prefix == Prefix::Empty && kind == 7) prefix = Prefix::Sps;
+        else if (prefix == Prefix::Sps && kind == 8) prefix = Prefix::SpsPps;
+        else prefix = Prefix::Other;
       } else {
         for (uint32_t j = 0; j < at; ++j) if (bytes[j]) return false;
       }
