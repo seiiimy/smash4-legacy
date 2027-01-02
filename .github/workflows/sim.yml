@@ -1,0 +1,40 @@
+name: Measure full opening surface expansion with synthetic frames
+"on":
+  push:
+    branches: [hero/check-movie-421]
+permissions: {}
+jobs:
+  cpu:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang++, g++]
+    steps:
+      - name: Test isolated public source with synthetic inputs
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          grep -m1 'model name' /proc/cpuinfo
+          grep -qw avx2 /proc/cpuinfo
+          export PYTHONDONTWRITEBYTECODE=1
+          cd "$GITHUB_WORKSPACE"
+          for arch in x86-64 x86-64-v3; do
+            echo "Test $arch"
+            opts=(-std=c++20 -march="$arch" -O3 -Wall -Wextra -Werror -fno-strict-aliasing tests/gfx/movie_pixels.cpp)
+            "$CXX" "${opts[@]}" -o "$RUNNER_TEMP/movie"
+            "$RUNNER_TEMP/movie" --bench
+            if test "$CXX" = clang++; then
+              "$CXX" "${opts[@]}" -O1 -fsanitize=undefined,address -o "$RUNNER_TEMP/check"
+              "$RUNNER_TEMP/check"
+            fi
+          done
