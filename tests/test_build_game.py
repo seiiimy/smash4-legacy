@@ -184,7 +184,8 @@ class OwnerBuild(unittest.TestCase):
                 self.assertIn("-DS4_LOCAL_PROFILE=", config)
                 self.assertEqual([v for v in config if str(v).startswith("-DS4_LOCAL_JUMP_TIMINGS=")],
                                  ["-DS4_LOCAL_JUMP_TIMINGS="])
-                for option in ("-DS4_LOCAL_PGO=", "-DS4_LOCAL_PSQ_ZERO=", "-DS4_LOCAL_PAIRED_LOAD=", "-DS4_LOCAL_HEAP_TAIL="):
+                for option in ("-DS4_LOCAL_PGO=", "-DS4_LOCAL_PSQ_ZERO=", "-DS4_LOCAL_PAIRED_LOAD=",
+                               "-DS4_LOCAL_HEAP_TAIL=", "-DS4_LOCAL_PACKED_TRANSFER=", "-DS4_LOCAL_MUTEX_PAIR="):
                     self.assertEqual([v for v in config if str(v).startswith(option)], [option + "OFF"])
 
     def test_shared_title_build(self):
