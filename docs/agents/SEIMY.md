@@ -1,16 +1,16 @@
 # Seimy | Rendering, presentation and modes
 
-## Seimy’s next runs • 1 January 2027 UTC
+## Seimy’s next runs • 2 January 2027 UTC
 
 Run `python tools/agent_sync.py --role seimy --format json` for current IDs. Seimy leads the remaining graphics, menu and mode checks. The original score groups stay separate.
 
 ### Windows player
 
-Start from #224 or later. The clean Windows runner built both executables and exercised the player with synthetic data. Hero owns the Windows build and private link. Use your own local install for the renderer. Report the first failing build step or the first incorrect frame and whether the guest requested a swap. Keep local paths, files and captures private.
+Use the [separate Vanilla player](../../launcher/README.md) on #231 or later. Verify the local player and image first, then the first complete menu and playable match frame. Preserve any running build. Hero owns the Windows build and private link. Use your own local install for the renderer. Report the first failing build step or the first incorrect frame and whether the guest requested a swap. Keep local paths, files and captures private.
 
 ### Parallel coding assignments
 
-* **Graphics**. #216 distinguished missing guest requests from host submission failures. Trace the holds at frames 2628 and 23240–41 and isolate the first color difference at 9097. Compare results 11201–12378 and rematch 14640–20500 on one build without concurrent compilation. Establish steady 60 first. Measure distinct presentations at 120 Hz and above with simulation at 60 Hz.
+* **Graphics**. Keep #235 in draft. Trace who owns the wait at 2627 and 23239–40 before the absent swap requests at 2628 and 23240–41. Isolate the first attachment that differs between two baseline runs around 9095. Lit counts diverge later, at 9097. Compare results 11201–12378 and rematch 14640–20500 on one build without concurrent compilation. Establish steady 60 first. Measure distinct presentations at 120 Hz and above with simulation at 60 Hz.
 * **Video**. #220 includes #199 and the dependent header repair. Check uninterrupted picture and sound, skip, restart and restore on that revision or later. Record the first failing tick on each output.
 * **Practice**. #214 and #219 connected the panel and host. Run solo P2 and both seats, including a failed restore, a changed map and a reconnect. Check tournament and online exclusion. Hero owns the host, controller and recovery paths.
 * **Outfits**. [Peace](PEACE.md) handles file identity and recovery. Review the same pair through the select screen, HUD and results once the host caller is ready.

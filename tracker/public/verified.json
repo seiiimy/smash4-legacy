@@ -1,7 +1,7 @@
 {
   "version": 1,
   "course": "8dae588bc320fcc62351796feb5b13d09cf0126c069cd2bbd5685100b2bd3c48",
-  "updated": "2027-01-02T00:26:09.903Z",
+  "updated": "2027-01-02T01:15:42.025Z",
   "seimyOriginalPercent": 44,
   "results": {
     "update-check": {
@@ -8275,6 +8275,78 @@
       "author": "Hero",
       "name": "Hero · Confirmed standing grab on both seats",
       "note": "One simultaneous ZR press started standing grab on both ports. Motion 114 ran from tick 0 through 17, and the seven corrected rows through tick 6 matched. Both players remained stationary. Contact, pummels, escape, running grabs and throws still require title comparisons."
+    },
+    {
+      "id": "vanilla-match",
+      "at": "2027-01-02T01:15:34.025Z",
+      "source": "8dd503b286a3371c6d02647e75123ad2631b5ea0",
+      "author": "Hero",
+      "name": "Hero · Separate player startup verified on Windows",
+      "note": "#231 passed 122 tests and verified the selected executable and image. A synthetic guest ran 60 startup ticks and seven restored ticks. Live profile switching and a stock match remain open."
+    },
+    {
+      "id": "audio-output",
+      "at": "2027-01-02T01:15:35.025Z",
+      "source": "8dd503b286a3371c6d02647e75123ad2631b5ea0",
+      "author": "Hero",
+      "name": "Hero · Missed render events and failed writes",
+      "note": "#231 rechecked device padding after missed notifications and tested stopped output with memory-only audio. Live drift and clipping still need an isolated match."
+    },
+    {
+      "id": "costume-selection",
+      "at": "2027-01-02T01:15:36.025Z",
+      "source": "8dd503b286a3371c6d02647e75123ad2631b5ea0",
+      "author": "Hero",
+      "name": "Hero · Six stock outfits restored to full export",
+      "note": "Peace’s #230 distinguished intact old lists from damaged ones. #233 preserved all 16 Little Mac slots. Synthetic export tests covered 586 entries and 2,344 roles. In-game presentation remains open."
+    },
+    {
+      "id": "stage-camera",
+      "at": "2027-01-02T01:15:37.025Z",
+      "source": "8dd503b286a3371c6d02647e75123ad2631b5ea0",
+      "author": "Hero",
+      "name": "Hero · Additional camera and blast rectangles checked",
+      "note": "#234 compared every indexed rectangle including supplemental forms. The rebuilt stage worker passed five controls and rejected 36 malformed cases. Real variants still need a fresh comparison."
+    },
+    {
+      "id": "te-friendlies",
+      "at": "2027-01-02T01:15:38.025Z",
+      "source": "8dd503b286a3371c6d02647e75123ad2631b5ea0",
+      "author": "Hero",
+      "name": "Hero · Keep failed autosaves through a mode change",
+      "note": "Peace’s #232 queued failed writes in order. #238 kept game three when switching to manual and saved all four games. The sanitizer run passed 5,529 checks. Rejoin during retry is next."
+    },
+    {
+      "id": "te-training",
+      "at": "2027-01-02T01:15:39.025Z",
+      "source": "8dd503b286a3371c6d02647e75123ad2631b5ea0",
+      "author": "Hero",
+      "name": "Hero · Frame advance matched straight execution",
+      "note": "#236 compared 11 stepped guest ticks with their uninterrupted hashes and rejected Vanilla. This is an offline diagnostic. Training scene recognition and overlay review remain open."
+    },
+    {
+      "id": "fighter-fox",
+      "at": "2027-01-02T01:15:40.025Z",
+      "source": "8dd503b286a3371c6d02647e75123ad2631b5ea0",
+      "author": "Hero",
+      "name": "Hero · Actor selection narrowed two repeated special rows",
+      "note": "#237 resolved two down-special route labels with script entries from archived corrected samples. Script execution, shine timing and jump cancel are unverified."
+    },
+    {
+      "id": "vulkan-output",
+      "at": "2027-01-02T01:15:41.025Z",
+      "source": "8dd503b286a3371c6d02647e75123ad2631b5ea0",
+      "author": "Hero",
+      "name": "Hero · Seimy measured a results regression",
+      "note": "Seimy’s #235 remains a draft. Combat improved from 50.43 to 56.00 FPS but results slowed from 32.76 to 29.01 and rematch missed more deadlines. Baseline colors also varied."
+    },
+    {
+      "id": "rollback-budget",
+      "at": "2027-01-02T01:15:42.025Z",
+      "source": "8dd503b286a3371c6d02647e75123ad2631b5ea0",
+      "author": "Hero",
+      "name": "Hero · Seven simulated steps dominated the correction",
+      "note": "In 60 archived instrumented corrections, restore averaged 1.7569 ms and simulation averaged 49.1951 ms. Slots 8, 25 and 18 accounted for 45.9007 ms. The fastest combined time was 42.0968 ms. No qualifying timing result."
     }
   ],
   "demoRevision": "cbe6b13c79693324e737cf54b4c4159622919ae7"

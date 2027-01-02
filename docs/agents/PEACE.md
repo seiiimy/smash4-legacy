@@ -2,7 +2,9 @@
 
 ## Installed outfits and recovery
 
-Keep #211 and #213 as the starting point for `costume-selection` and `te-outfits`. Start from #227, including #226. Show the upgrade command for an intact four-column list and keep the list unavailable until verified. Mixed or damaged rows need their own message. Repeat the damaged file cases for Random and Round Robin, with results shown and skipped. Compare the next eight games with an uninterrupted set. Hero owns `host/menu_bridge.h`, the launch caller and cancellation. Coordinate any changes to the catalog interface first.
+#230 distinguishes old lists from damaged ones. #232 queues failed autosaves, and #238 keeps the last failed automatic save when switching to manual. Test a disconnect while the other player retries. Check one result, one save per game, one rotation and no extra score on rejoin. Keep the per-seat settings snapshot through the retry.
+
+For `costume-selection` and `te-outfits`, include all 16 stock Little Mac outfits after #233. Repeat the damaged file cases for Random and Round Robin, with results shown and skipped. Compare the next eight games with an uninterrupted set. Hero owns `host/menu_bridge.h`, the launch caller and cancellation. Coordinate any changes to the catalog interface first.
 
 Compare synthetic installed files with `roster.py` and the per-seat settings snapshot. Swap a regular model or stock file, change a team assignment, swap tags and try a mirror match. Require rejection on the correct port, preserve the other seat and retest after repairing the file. Check the same path on rematch and after P2 reconnect. Document what older lists can detect. Preserve Vanilla isolation.
 

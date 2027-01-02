@@ -27,13 +27,13 @@ PULLS = "https://api.github.com/repos/seiiimy/smash4-legacy/pulls?state=all&sort
 LIMIT = 4_000_000
 ROLES = {
     "hero": ("Gameplay, rollback, networking, host devices and release",
-             "Bind fighter actions, contacts and damage to each seat. Profile all seven correction steps separately. Own seeded stage restore, replay and compatibility in modes.",
+             "Bind fighter actions, contacts and damage to each seat. Profile all seven correction steps separately, starting with slots 8, 25 and 18. Own seeded stage restore, replay and compatibility in modes.",
              "Integrate Seimy’s surfaces, presentation models and mode evidence. Cover remaining work outside her queue."),
     "seimy": ("Graphics, presentation outside the outfit binding, and T26 mode checks",
-              "Use the #224 player build and trace guest holds and the first color difference after #216. Check uninterrupted opening playback after #220 and both practice seats after #219. See docs/agents/SEIMY.md.",
+              "Verify the separate Vanilla player on #231. Trace the guest waits and baseline color variation around 9095 in #235. Check uninterrupted opening playback after #220 and both practice seats after #219. See docs/agents/SEIMY.md.",
               "Use Hero’s restore and replay interfaces. Link both branches and report the first differing frame. Hero owns rollback, launcher and host integration."),
     "peace": ("Installed outfit recovery and roster consistency",
-              "For costume-selection and te-outfits, test same-slot swaps, team metadata, the per-seat settings snapshot and recovery after repair. Check outfit_binding.h and host_files.h against roster.py. After #227, distinguish old lists from damaged ones and retry both rotations with results shown and skipped.",
+              "For costume-selection and te-outfits, test same-slot swaps, team metadata, the per-seat settings snapshot and recovery after repair. Check outfit_binding.h and host_files.h against roster.py. After #238, disconnect and rejoin during replay retry. Count saves, results and rotations with results shown and skipped. Include all 16 stock slots in #233.",
               "Flag any overlapping branch or unpublished changes before edits."),
     "t26": ("Mode and validation handoff to Seimy",
             "Link existing work and any second platform results for Seimy. Hold new implementation until explicitly reassigned.",
