@@ -5,7 +5,7 @@
 The output is made from the game, so it must stay in private/. Only files that changed are written, so
 a rebuild compiles only those. SPDX-License-Identifier: GPL-3.0-or-later
 """
-import argparse, collections, json, multiprocessing, os, pathlib, struct, sys, time, zlib
+import argparse, collections, functools, json, multiprocessing, os, pathlib, struct, sys, time, zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from rpx import Rpx, RpxError, NOBITS, F_ALLOC, RPL_IMPORTS
@@ -34,17 +34,18 @@ def _start_worker(rpx_path, folder):
     out_dir = pathlib.Path(folder)
 
 
-def _write_file(job):
+def _write_file(job, *, store_groups=False, inline_transfers=False, scalar_mac=False):
     # Private comparison scripts also pass the original four-field jobs.
-    if 4 <= len(job) < 11:
-        job = (*job, *([False] * (11-len(job))))
+    if 4 <= len(job) < 12:
+        job = (*job, *([False] * (12-len(job))))
     (number, first, last, widened_single, multi_transfer, batch_reverse,
-     adjacent_psq_stores, adjacent_psq_loads, paired_products, inline_leaves, fold_countdowns) = job
+     adjacent_psq_stores, adjacent_psq_loads, paired_products, inline_leaves, fold_countdowns, paired_math) = job
     e = Emitter(program, widened_single=widened_single, multi_transfer=multi_transfer,
                 batch_reverse=batch_reverse, adjacent_psq_stores=adjacent_psq_stores,
                 adjacent_psq_loads=adjacent_psq_loads, paired_products=paired_products,
                 inline_leaves=inline_leaves, local_indices=range(first, last),
-                fold_countdowns=fold_countdowns)
+                fold_countdowns=fold_countdowns, paired_math=paired_math,
+                store_groups=store_groups, inline_transfers=inline_transfers, scalar_mac=scalar_mac)
     body, bad, own = [], [], set()
     for i in range(first, last):
         text, b = e.function(i)
@@ -55,24 +56,41 @@ def _write_file(job):
     decls = "".join("void %s(ppc::Context&, uint8_t*);\n" % fname(a) for a in sorted(e.used | own))
     name = "code_%04d.cpp" % number
     helper = WIDE_MAC if e.uses_wide_mac else ""
+    if e.scalar_sites:
+        helper += '#include "scalar_mac.h"\n'
     if e.countdown_sites:
         helper += '#include "countdown.h"\n'
     if e.uses_reverse:
         helper += '#include "reverse_words.h"\n'
     if any(e.adjacent_sites.values()):
         helper += '#include "adjacent_psq.h"\n'
+    if e.store_runs:
+        helper += '#include "store_group.h"\n'
+    if e.transfer_sites:
+        helper += '#include "local_packed_calls.h"\n'
+    if e.math_sites:
+        helper += '#include "paired_math.h"\n'
     if e.product_sites:
         helper += '#include "paired_products.h"\n'
     changed = write_if_changed(out_dir / name, HEAD + helper + decls + "\n" + "\n".join(body))
     result = name, changed, bad, e.float_records, e.used_imports
     counts = dict(e.adjacent_sites)
+    if inline_transfers:
+        counts["inline_transfers"] = e.transfer_sites
+    if store_groups:
+        counts.update(store_runs=e.store_runs, grouped_stores=e.store_count)
+    if paired_math:
+        counts["paired_math"] = e.math_sites
     if paired_products:
         counts["paired_products"] = e.product_sites
     if fold_countdowns:
         counts["countdowns"] = e.countdown_sites
+    if scalar_mac:
+        counts.update(scalar_mac_sites=e.scalar_sites, scalar_mac_wide_sites=e.scalar_wide_sites)
     if inline_leaves:
         counts["inline_leaves"] = e.leaf_sites
-    return (*result, counts) if e.adjacent_ops or paired_products or inline_leaves or fold_countdowns else result
+    return (*result, counts) if (e.adjacent_ops or paired_products or inline_leaves or fold_countdowns
+                                 or paired_math or store_groups or inline_transfers or scalar_mac) else result
 
 
 def main():
@@ -92,8 +110,16 @@ def main():
                     help="experimental: combine adjacent unquantized paired stores in main RAM")
     ap.add_argument("--adjacent-psq-loads", action="store_true",
                     help="experimental: combine adjacent unquantized paired loads in main RAM")
+    ap.add_argument("--inline-transfers", action="store_true",
+                    help="experimental: move two-lane RAM transfers into generated callers")
+    ap.add_argument("--store-groups", action="store_true",
+                    help="experimental: share RAM bounds and dirty markers across adjacent scalar stores")
+    ap.add_argument("--paired-math", action="store_true",
+                    help="experimental: process both lanes of paired arithmetic with one operation")
     ap.add_argument("--paired-products", action="store_true",
                     help="experimental: pack independent paired multiplies followed by a paired sum")
+    ap.add_argument("--scalar-mac", action="store_true",
+                    help="experimental: share result checks for scalar single fused arithmetic")
     ap.add_argument("--inline-leaves", action="store_true",
                     help="experimental: inline small direct leaf calls across generated units")
     ap.add_argument("--fold-countdowns", action="store_true",
@@ -121,16 +147,18 @@ def main():
         if size >= args.words_per_file or i == count - 1:
             jobs.append((len(jobs), first, i + 1, args.widened_single, args.multi_transfer,
                          args.batch_reverse, args.adjacent_psq_stores, args.adjacent_psq_loads,
-                         args.paired_products, args.inline_leaves, args.fold_countdowns))
+                         args.paired_products, args.inline_leaves, args.fold_countdowns, args.paired_math))
             first, size = i + 1, 0
     # Every worker holds its own copy of the game, so the default stays small.
     n = min(args.jobs or min(4, os.cpu_count() or 1), len(jobs))
+    writer = functools.partial(_write_file, store_groups=args.store_groups, inline_transfers=args.inline_transfers,
+                               scalar_mac=args.scalar_mac)
     if n > 1:
         with multiprocessing.Pool(n, _start_worker, (args.rpx, args.out)) as pool:
-            results = pool.map(_write_file, jobs, chunksize=1)
+            results = pool.map(writer, jobs, chunksize=1)
     else:
         _start_worker(args.rpx, args.out)
-        results = [_write_file(j) for j in jobs]
+        results = [writer(j) for j in jobs]
 
     names = [r[0] for r in results]
     bad = [a for r in results for a in r[2]]
@@ -204,10 +232,20 @@ void register_functions();
         report.update(adjacent_psq_stores=True, adjacent_psq_store_sites=sum(r[5]["psq_st"] for r in results))
     if args.adjacent_psq_loads:
         report.update(adjacent_psq_loads=True, adjacent_psq_load_sites=sum(r[5]["psq_l"] for r in results))
+    if args.inline_transfers:
+        report.update(inline_transfers=True, inline_transfer_sites=sum(r[5]["inline_transfers"] for r in results))
+    if args.store_groups:
+        report.update(store_groups=True, store_runs=sum(r[5]["store_runs"] for r in results),
+                      grouped_stores=sum(r[5]["grouped_stores"] for r in results))
+    if args.paired_math:
+        report.update(paired_math=True, paired_math_sites=sum(r[5]["paired_math"] for r in results))
     if args.paired_products:
         report.update(paired_products=True, paired_product_sites=sum(r[5]["paired_products"] for r in results))
     if args.fold_countdowns:
         report.update(fold_countdowns=True, countdown_sites=sum(r[5]["countdowns"] for r in results))
+    if args.scalar_mac:
+        report.update(scalar_mac=True, scalar_mac_sites=sum(r[5]["scalar_mac_sites"] for r in results),
+                      scalar_mac_wide_sites=sum(r[5]["scalar_mac_wide_sites"] for r in results))
     if args.inline_leaves:
         report.update(inline_leaves=True, inline_leaf_sites=sum(r[5]["inline_leaves"] for r in results))
     (folder / "report.json").write_text(json.dumps(report, indent=1))
