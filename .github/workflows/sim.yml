@@ -1,4 +1,4 @@
-name: Exercise exact guest float copies across poll and memory boundaries
+name: Run complete transfer loops through both native profiles and restored replays
 "on":
   push:
     branches: [hero/check-copy-479]
@@ -28,9 +28,30 @@ jobs:
           grep -qw avx2 /proc/cpuinfo
           export PYTHONDONTWRITEBYTECODE=1
           cd "$GITHUB_WORKSPACE"
-          python3 -IB tests/oracle/test_single_copy.py -v
+          for f in test_paired_arithmetic test_paired_products test_widened_single test_inline_leaves test_countdown test_store_groups; do
+            python3 -IB tests/oracle/$f.py -v
+          done
+          for mode in 0 1; do
+            options=()
+            if [ "$mode" = 1 ]; then options+=(-DS4_LOCAL_PACKED_TRANSFER=1); fi
+            clang++ -std=c++20 -O3 -fno-lto -ffp-contract=off -march=x86-64-v3 "${options[@]}" -Iruntime/ppc tests/oracle/packed_calls.cpp runtime/ppc/ppc_runtime.cpp -o /tmp/calls
+            /tmp/calls --bench
+          done
+          python3 -IB tests/oracle/test_paired_arithmetic.py --native
+          python3 -B tests/test_build_game.py
+          python3 -B tests/test_recomp_cache.py
+          clang++ -std=c++20 -march=x86-64-v3 -O3 -Wall -Wextra -Werror -Iruntime/ppc tests/oracle/store_group.cpp -o /tmp/stores
+          /tmp/stores --bench
+          python3 -IB tests/oracle/bench_combined.py --run
           python3 -IB tests/oracle/test_single_copy.py --bench
-  decoder:
+          python3 -B tests/rollback/test_run_pair.py
+          python3 -B tests/rollback/test_compare_route_analysis.py
+          python3 -IB tests/oracle/test_scalar_mac.py --native
+          python3 -IB tests/oracle/test_scalar_mac.py --bench
+          python3 -B tests/test_standard_generation.py
+          python3 -B -m unittest discover -s tests/oracle
+  player:
+
     if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
     runs-on: windows-2022
     timeout-minutes: 25
@@ -73,7 +94,7 @@ jobs:
           $env:Path = "$($pyChoice.DirectoryName);$env:PATH"
           & .\tools\build_game.bat --help
           if ($LASTEXITCODE) { throw 'Standalone build entry point failed' }
-      - name: Compare synthetic native code paths and exact results
+      - name: Build both native executables and verify player restore
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -82,9 +103,96 @@ jobs:
           Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           $env:PATH = "$tools;$env:PATH"
+          python -B -c "import tempfile,pathlib;d=pathlib.Path(tempfile.gettempdir());print('Temporary directory alias:',d != d.resolve())"
           clang++ --version
+          zig version
           $env:CXX = "clang++"
-          python -IB tests/oracle/test_single_copy.py -v
-          if ($LASTEXITCODE) {throw 'Emitter checks failed'}
+          foreach ($mode in @(0,1)) {
+            $defines = @()
+            if ($mode) { $defines += "-DS4_LOCAL_PACKED_TRANSFER=1" }
+            clang++ -std=c++20 -O3 -fno-lto -ffp-contract=off -march=x86-64-v3 @defines -Iruntime/ppc tests/oracle/packed_calls.cpp runtime/ppc/ppc_runtime.cpp -o calls.exe
+            if ($LASTEXITCODE) {throw 'Transfers failed to build'}
+            & ./calls.exe --bench
+            if ($LASTEXITCODE) {throw 'Transfer comparison failed'}
+          }
+          python -IB tests/oracle/test_paired_arithmetic.py --native
+          if ($LASTEXITCODE) {throw 'Arithmetic failed'}
+          python -B tests/test_recomp_cache.py
+          if ($LASTEXITCODE) {throw 'Trial receipt failed'}
+          clang++ -std=c++20 -march=x86-64-v3 -O3 -ffp-contract=off -Wall -Wextra -Werror -Iruntime/ppc tests/oracle/store_group.cpp -o stores.exe
+          if ($LASTEXITCODE) {throw 'Store build failed'}
+          & ./stores.exe --bench
+          if ($LASTEXITCODE) {throw 'Store validation failed'}
+          python -IB tests/oracle/test_scalar_mac.py --native
+          if ($LASTEXITCODE) {throw 'Scalar exactness failed'}
+          python -IB tests/oracle/test_scalar_mac.py --bench
+          if ($LASTEXITCODE) {throw 'Scalar measurement failed'}
           python -IB tests/oracle/test_single_copy.py --bench
-          if ($LASTEXITCODE) {throw 'Copy failed'}
+          if ($LASTEXITCODE) {throw 'Failed copy comparison'}
+          python -B tests/rollback/test_run_pair.py
+          if ($LASTEXITCODE) {throw 'Failed paired command'}
+          python -B tests/rollback/test_compare_route_analysis.py
+          if ($LASTEXITCODE) {throw 'Failed paired evidence reader'}
+          python -IB tests/oracle/bench_combined.py --run
+          if ($LASTEXITCODE) {throw 'Combined arithmetic and memory failed'}
+          foreach ($test in 'tests/test_launcher_profiles.py','tests/driver/test_gc_play.py','tests/driver/test_play_profiles.py') {
+            python -B $test
+            if ($LASTEXITCODE) { throw "Launcher check failed $test" }
+          }
+          python -B tests/test_player_build.py
+          if ($LASTEXITCODE) { throw 'Player selection tests failed' }
+          python -B -m unittest discover -s tests/launcher
+          if ($LASTEXITCODE) { throw 'Launcher test failed' }
+          clang++ -std=c++20 -Wall -Wextra -Werror -I runtime/ppc tests/host/audio_output.cpp -o "$env:RUNNER_TEMP/audio.exe"
+          if ($LASTEXITCODE) { throw 'Synthetic audio compile failed' }
+          & "$env:RUNNER_TEMP/audio.exe"
+          if ($LASTEXITCODE) { throw 'Memory-only audio verification failed' }
+          python -B tests/test_build_game.py
+          if ($LASTEXITCODE) { throw 'Player build selection tests failed' }
+          python -B -c "import pathlib,sys,subprocess as s;sys.path.insert(0,'tests/windows');import rollback as r;b=pathlib.Path('build/player-fixture').resolve();b.mkdir(parents=True);g=pathlib.Path('tests/driver/guest.c').resolve();a=b/'imports.S';a.write_bytes(s.check_output([sys.executable,'tests/os/imports.py',g]));r.compile_guest(b,[g,a])"
+          if ($LASTEXITCODE) { throw 'Synthetic player guest failed' }
+          Write-Host "VS $env:VSCMD_VER host $env:VSCMD_ARG_HOST_ARCH target $env:VSCMD_ARG_TGT_ARCH path length $($env:PATH.Length)"
+          & ./tests/test_build_python.ps1
+          $pyChoice = Get-ChildItem "$env:RUNNER_TOOL_CACHE/Python/3.12.*/x64/python.exe" | Select-Object -Last 1
+          if (!$pyChoice) { throw 'No 3.12 in installed tool cache' }
+          $env:Path += ";$($pyChoice.DirectoryName)"
+          $resolved = & ./tools/python312.ps1
+          if (!$resolved) { throw 'Missing interpreter' }
+          & $resolved -I -B -c "import sys;print('Interpreter',sys.version);assert sys.version_info[:2]==(3,12)"
+          if ($LASTEXITCODE) { throw 'Wrong interpreter' }
+          python -B tests/test_recomp_cache.py
+          if ($LASTEXITCODE) { throw 'Generation test failed' }
+          python -B -c "import sys,pathlib;sys.path.insert(0,'tests/rollback');import verify;pathlib.Path('build/test.txt').write_text(verify.fixture_script(120),encoding='ascii')"
+          if ($LASTEXITCODE) { throw 'Two-player input setup failed' }
+          foreach ($profileName in 'stock','trial','returned') {
+            $dest = "private/player trial"
+            $extra = if ($profileName -eq 'trial') { '--simulation-trial' } else { '--full-route-build' }
+            Write-Output "Build profile $profileName"
+            & .\tools\build_game.bat --rpx build/player-fixture/fixture.rpx --other-file --folder "$dest" --player --build-only --jobs 2 $extra
+            if ($LASTEXITCODE) {
+            Get-Content "$dest/logs/compile.txt" -ErrorAction SilentlyContinue | Select-Object -Last 30
+            throw 'Windows player failed to build'
+            }
+            $report = Get-Content "$dest/evidence/report.txt"
+            if ($report -cnotcontains 'Result: DONE' -or $report -cnotcontains 'Player executable: build/game/play.exe') { throw 'Missing player report' }
+            $player = "$dest/build/game/play.exe"
+            if (!(Test-Path "$dest/build/game/headless.exe" -PathType Leaf)) { throw 'Missing headless runner' }
+            python -B -c "from pathlib import Path;import sys;from launcher.client import Profile;b=Path(sys.argv[1]).resolve();assert Profile('vanilla',player_build=b.name).player_files()==(b/'build/game/play.exe',b/'generated/image.bin');print('Verified managed player and image')" "$dest"
+            if ($LASTEXITCODE) { throw 'Player identity failed' }
+            dumpbin.exe /dependents "$player"
+            if ($LASTEXITCODE) { throw 'Could not inspect runtime dependencies' }
+            python -B -c "import subprocess as s,sys;exe,img=sys.argv[1:];run=lambda *args:s.run([exe,'--check-startup',*args],capture_output=True,text=True,timeout=100,creationflags=s.CREATE_NO_WINDOW);bad=run(img,'--saves','forbidden');assert bad.returncode==2;ok=run(img);print(ok.stdout,ok.stderr[-300:]);assert ok.returncode==0 and 'PASS player startup, 60 ticks and seven restored ticks' in ok.stdout" "$player" "$dest/generated/image.bin"
+            if ($LASTEXITCODE -or (Test-Path forbidden)) { throw 'Player executable startup test failed' }
+            foreach ($flag in 'S4_LOCAL_MUTEX_PAIR','S4_LOCAL_PACKED_TRANSFER') {
+              $cache = Get-Content "$dest/build/game/CMakeCache.txt"
+              $expected = if ($profileName -eq 'trial') {'ON'} else {'OFF'}
+              if ($cache -cnotcontains "${flag}:BOOL=$expected") { throw "Expected $flag $expected" }
+            }
+            $ev = "build/replay-$profileName"
+            python -B tests/rollback/verify.py --frames 48 --from-frame 32 --image "$dest/generated/image.bin" --script build/test.txt --bin-dir "$dest/build/game" --evidence "$ev"
+            if ($LASTEXITCODE) { throw "Failed two straight runs and rollback on $profileName" }
+            & "$dest/build/game/correction_cost.exe" "$dest/generated/image.bin" build/test.txt 32 3 23 3 --step-profile
+            if ($LASTEXITCODE) {throw "Failed seven-step diagnostic on $profileName"}
+          }
+          python -B -c "import sys,pathlib;sys.path.insert(0,'tests/rollback');import verify;rows=[verify.read_trace(pathlib.Path('build/replay-'+n+'/straight-0.txt'),32,86,0)[1] for n in ('stock','trial','returned')];assert len(rows[0])==54 and rows[0]==rows[1]==rows[2];print('PASS all 54 straight rows identical across stock, trial and stock rebuild')"
+          if ($LASTEXITCODE) {throw 'Cross-profile replay failed'}

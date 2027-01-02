@@ -36,7 +36,7 @@ class PairedRun(unittest.TestCase):
                 data = {x[2:].replace("-", "_"): True for x in pair.build_game.TRIAL_FLAGS}
                 data.update(inline_leaf_sites=2, countdown_sites=3, paired_math_sites=17,
                             inline_transfer_sites=14, store_runs=2, grouped_stores=7,
-                            scalar_mac_sites=8, scalar_mac_wide_sites=3)
+                            scalar_mac_sites=8, scalar_mac_wide_sites=3, single_copy_sites=6)
             store(d/"generated/report.json", data)
         self.calls = []
 

@@ -167,7 +167,8 @@ py -3.12 -m launcher.client --profile vanilla --player-build simulation-trial --
 The trial combines word reversal, widened single arithmetic, cross-unit
 leaf calls, countdowns, paired-single transfers and mutex writes.
 It now emits paired arithmetic and scalar fused operations, inlines
-two-lane transfers and groups consecutive scalar stores. The report
+two-lane transfers, groups consecutive scalar stores and combines eligible
+copy loops. The report
 lists the emitted site counts. These are static counts. Use fresh
 directories to preserve any earlier pair for comparison.
 
