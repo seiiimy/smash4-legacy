@@ -156,8 +156,16 @@ void verify() {
       prepare(128,2*page,0,0);
       auto raw=swapped(x);
       std::memcpy(initial.mem.ram.data()+128+4*at,&raw,4);
+#if defined(__SSE2__)
+      test(true);
+      const auto csr=_mm_getcsr();
+      _mm_setcsr(csr | (1u << 6));
+      test(false);
+      _mm_setcsr(csr);
+#else
       const uint32_t mag=x&0x7fffffffu;
       test(!mag || (mag>=0x00800000u && mag<0x7f800000u));
+#endif
     }
   }
 }
@@ -209,6 +217,15 @@ void bench(Fn plain, Fn fast) {
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(__SSE2__)
+  for (uint32_t base : {0u,0x80000000u,0x7f800000u,0xff800000u}) {
+    for (uint32_t i=0;i<0x800000u;++i) {
+      const auto bits=base+i;
+      check(ppc::to_single(ppc::from_single(bits))==bits);
+    }
+  }
+  std::puts("PASS 33554432 binary32 exceptional and signed-zero round trips");
+#endif
   verify<4,plain4,fast4>();
   verify<16,plain16,fast16>();
   verify<64,plain64,fast64>();

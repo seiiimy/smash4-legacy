@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "ppc.h"
+#if defined(__SSE2__)
+#include <xmmintrin.h>
+#endif
 
 namespace ppc {
 // A complete lfsu/addi/cmplwi/stfsu/blt loop. Register roles and the sole
@@ -30,6 +33,14 @@ S4_HOT bool single_copy(Context& c, uint8_t* m, uint32_t& source, uint32_t& dest
   const uint8_t* in = src < RAM_SIZE ? m + src : region(src, bytes, false);
   if (!in) return false;
 
+#if defined(__SSE2__)
+  // For binary32 loaded then stored unchanged, to_single(from_single(v))
+  // reconstructs v, including both NaN encodings. Binary32 subnormals
+  // widen exactly to normal doubles. Retain the ordinary path on CPUs
+  // configured to treat them as zeros or trap on denormal input.
+  constexpr unsigned daz = 1u << 6, mask_denormal = 1u << 8;
+  if ((_mm_getcsr() & (daz | mask_denormal)) != mask_denormal) return false;
+#else
   // A widened normal or signed zero round-trips bit for bit. Keep even
   // signaling NaNs, infinities and subnormals entirely on the scalar path.
   // Test the exponent and fraction directly in the stored byte order.
@@ -43,6 +54,7 @@ S4_HOT bool single_copy(Context& c, uint8_t* m, uint32_t& source, uint32_t& dest
     exceptional |= unsigned(e == exp) | (unsigned(!e) & unsigned((x & frac) != 0));
   }
   if (exceptional) return false;
+#endif
 
   uint8_t* out = dst < RAM_SIZE ? m + dst : region(dst, bytes, true);
   if (!out) return false;
