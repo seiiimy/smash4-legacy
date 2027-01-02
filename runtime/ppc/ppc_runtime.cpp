@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <cfenv>
 #include <limits>
+#if defined(S4_PAIR_VLOAD) || defined(S4_PAIR_VSTORE)
+#include <immintrin.h>
+#endif
 
 namespace ppc {
 #include "ppc_estimates.inc"
@@ -67,7 +70,19 @@ static float scale(uint32_t s, bool store) {   // 6-bit signed exponent
 void psq_load(Context& c, uint8_t* m, uint32_t ea, uint32_t rd, uint32_t w, uint32_t i) {
   if (((c.gqr[i] >> 16) & 7) || w || ea > RAM_SIZE - 8)
     return load_lanes(c, m, ea, rd, w, i);
-#ifdef S4_LOCAL_STEP_MATH
+#if defined(S4_PAIR_VLOAD)
+  // Both words are in RAM. Preserve signaling NaNs before any FP instruction.
+  const auto raw = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(m + ea));
+  const auto lanes = _mm_shuffle_epi8(raw, _mm_setr_epi8(3,2,1,0,7,6,5,4,-1,-1,-1,-1,-1,-1,-1,-1));
+  const auto exp = _mm_set1_epi32(0x7f800000);
+  if (S4_LIKELY(!_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_and_si128(lanes, exp), exp)))) {
+    auto widened = _mm_cvtps_pd(_mm_castsi128_ps(lanes));
+    std::memcpy(&c.f[rd], &widened, sizeof widened);
+    return;
+  }
+  c.f[rd].ps0 = from_single(uint32_t(_mm_cvtsi128_si32(lanes)));
+  c.f[rd].ps1 = from_single(uint32_t(_mm_extract_epi32(lanes, 1)));
+#elif defined(S4_LOCAL_STEP_MATH)
   const uint64_t pair = ld64(c, m, ea);
   c.f[rd].ps0 = from_single(uint32_t(pair >> 32));
   c.f[rd].ps1 = from_single(uint32_t(pair));
@@ -121,7 +136,20 @@ template <typename T> static uint32_t quantize(double v, float k) {
 void psq_store(Context& c, uint8_t* m, uint32_t ea, uint32_t rs, uint32_t w, uint32_t i) {
   if ((c.gqr[i] & 7) || w || ea > RAM_SIZE - 8)
     return store_lanes(c, m, ea, rs, w, i);
-#ifdef S4_LOCAL_STEP_MATH
+#if defined(S4_PAIR_VSTORE)
+  // Truncate the fraction as bits. Numeric double-to-float would round it.
+  __m128i raw;
+  std::memcpy(&raw, &c.f[rs], sizeof raw);
+  const auto high = _mm_srli_epi64(raw,32);
+  const auto mag = _mm_and_si128(high,_mm_set1_epi32(0x7fffffff));
+  const auto keep = _mm_cmpgt_epi32(mag,_mm_set1_epi32(0x380fffff));
+  const auto payload = _mm_and_si128(_mm_srli_epi64(raw,29),_mm_set1_epi32(0x3fffffff));
+  const auto sign_exp = _mm_and_si128(high,_mm_set1_epi32(int(0xc0000000u)));
+  const auto converted = _mm_or_si128(sign_exp,_mm_and_si128(payload,keep));
+  auto bytes = _mm_shuffle_epi8(converted,_mm_setr_epi8(3,2,1,0,11,10,9,8,-1,-1,-1,-1,-1,-1,-1,-1));
+  _mm_storel_epi64(reinterpret_cast<__m128i*>(m + ea),bytes);
+  g_dirty[ea >> PAGE_SHIFT] = g_dirty[(ea+7) >> PAGE_SHIFT] = 1;
+#elif defined(S4_LOCAL_STEP_MATH)
   const uint64_t hi = to_single(c.f[rs].ps0, true);
   st64(c, m, ea, (hi << 32) | to_single(c.f[rs].ps1, true));
 #else

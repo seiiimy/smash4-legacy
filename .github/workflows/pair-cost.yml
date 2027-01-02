@@ -1,0 +1,48 @@
+name: Compare paired transfers on scalar and packed code
+"on":
+  push:
+    branches: [hero/check-pair-cost-395]
+permissions: {}
+jobs:
+  pairs:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang++, g++]
+    steps:
+      - name: Check and measure public synthetic cases
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          grep -m1 'model name' /proc/cpuinfo
+          grep -qw avx2 /proc/cpuinfo
+          opts=(-std=c++20 -march=x86-64-v3 -O3 -ffp-contract=off -fno-strict-aliasing -Iruntime/ppc)
+          for variant in base finite load store both; do
+            flags=()
+            case "$variant" in
+              finite) flags=(-DS4_LOCAL_PAIRED_LOAD);;
+              load) flags=(-DS4_PAIR_VLOAD);;
+              store) flags=(-DS4_PAIR_VSTORE);;
+              both) flags=(-DS4_PAIR_VSTORE -DS4_PAIR_VLOAD);;
+            esac
+            echo "checking $variant"
+            "$CXX" "${opts[@]}" "${flags[@]}" -c runtime/ppc/ppc_runtime.cpp -o "$RUNNER_TEMP/$variant.o"
+            for program in paired_loads paired_stores paired_memory; do
+              exe="$RUNNER_TEMP/$variant-$program"
+              "$CXX" "${opts[@]}" tests/oracle/"$program".cpp "$RUNNER_TEMP/$variant.o" -o "$exe"
+              "$exe"
+            done
+          done
+          for variant in base finite load store both both store load finite base store load base both finite finite both base load store; do
+            "$RUNNER_TEMP/$variant-paired_memory" --bench | sed "s/^/timing $variant /"
+          done
