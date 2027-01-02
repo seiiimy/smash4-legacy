@@ -179,6 +179,10 @@ if(S4_GENERATED)
   add_executable(headless "${rt}/driver/headless.cpp" "${fiber}" $<TARGET_OBJECTS:engine> $<TARGET_OBJECTS:game_code>)
   # Not part of the usual build: tools/play.py asks for it
   add_executable(play EXCLUDE_FROM_ALL "${rt}/driver/play.cpp" "${fiber}" $<TARGET_OBJECTS:engine> $<TARGET_OBJECTS:game_code>)
+  option(S4_LOCAL_FRAME_STEP "Enable the offline Legacy frame-step diagnostic in Windows play" OFF)
+  if(WIN32 AND S4_LOCAL_FRAME_STEP)
+    target_compile_definitions(play PRIVATE S4_LOCAL_FRAME_STEP=1)
+  endif()
   # Optional Windows player backend. No USB dependency in the engine, network tools or default build.
   set(S4_PLAYER_LIBUSB "" CACHE PATH "Local libusb source root containing libusb/ and msvc/ for the Windows player")
   if(S4_PLAYER_LIBUSB)
