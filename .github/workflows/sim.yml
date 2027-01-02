@@ -1,0 +1,31 @@
+name: Measure paired mutex traffic and restore behavior
+"on":
+  push:
+    branches: [hero/check-simulation-402]
+permissions: {}
+jobs:
+  cpu:
+    if: github.repository == 'seiiimy/smash4-legacy' && github.actor == 'Hero88go'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang++]
+    steps:
+      - name: Test isolated public source with synthetic inputs
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin https://github.com/seiiimy/smash4-legacy.git
+          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          grep -m1 'model name' /proc/cpuinfo
+          grep -qw avx2 /proc/cpuinfo
+          export PYTHONDONTWRITEBYTECODE=1
+          cd "$GITHUB_WORKSPACE"
+          python3 -I -B tests/sched/check_mutex_pair.py
