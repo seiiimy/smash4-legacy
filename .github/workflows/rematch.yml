@@ -19,10 +19,10 @@ jobs:
           set -euo pipefail
           git init -q
           git remote add origin https://github.com/seiiimy/smash4-legacy.git
-          git fetch -q --depth=1 --no-tags origin "$GITHUB_SHA"
+          git fetch -q --no-tags origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
           ref=3dc2d0f890b8551dfb7d18f5ebf4edcc87598cdd
-          git fetch -q --depth=1 --no-tags origin "$ref"
+          git cat-file -e "$ref^{commit}"
           git checkout -q --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$ref"
           git log -1 --format=%H
